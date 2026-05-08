@@ -9,6 +9,29 @@ class InputSourceManager {
     private(set) var lastSetSourceID: String?
 
     private static let kLastEnglishSourceID = "lastEnglishSourceID"
+    private static let kPerAppLayouts       = "perAppLayouts"
+
+    /// `[bundleID: TIS-source-ID]` — last layout the user/we settled on per app.
+    private var perAppLayouts: [String: String] = {
+        UserDefaults.standard.dictionary(forKey: kPerAppLayouts) as? [String: String] ?? [:]
+    }()
+
+    func savedLayout(forApp bundleID: String) -> String? {
+        perAppLayouts[bundleID]
+    }
+
+    func rememberLayout(_ sourceID: String, forApp bundleID: String) {
+        guard perAppLayouts[bundleID] != sourceID else { return }
+        perAppLayouts[bundleID] = sourceID
+        UserDefaults.standard.set(perAppLayouts, forKey: Self.kPerAppLayouts)
+    }
+
+    /// Switch to the given source ID directly (bypasses locale resolution).
+    @discardableResult
+    func switchToSource(id: String) -> Bool {
+        guard let list = enabledSources() else { return false }
+        return select(in: list, where: { $0 == id })
+    }
 
     static func overrideKey(forLocale locale: String) -> String { "inputSourceID_\(locale)" }
 

@@ -12,6 +12,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private var inputSourcesMenuItem: NSMenuItem!
     private var clipboardMenuItem: NSMenuItem!
     private var verboseLogMenuItem: NSMenuItem!
+    private var perAppMemoryMenuItem: NSMenuItem!
 
     private var capturedFrontApp: NSRunningApplication?
 
@@ -119,6 +120,13 @@ class StatusBarController: NSObject, NSMenuDelegate {
         clipboardMenuItem.state = KeyboardMonitor.shared.useClipboardInjection ? .on : .off
         advanced.addItem(clipboardMenuItem)
 
+        perAppMemoryMenuItem = NSMenuItem(title: "Per-app layout memory",
+                                          action: #selector(togglePerAppMemory),
+                                          keyEquivalent: "")
+        perAppMemoryMenuItem.target = self
+        perAppMemoryMenuItem.state = KeyboardMonitor.shared.perAppLayoutMemory ? .on : .off
+        advanced.addItem(perAppMemoryMenuItem)
+
         verboseLogMenuItem = NSMenuItem(title: "Verbose logging",
                                         action: #selector(toggleVerboseLog),
                                         keyEquivalent: "")
@@ -172,6 +180,11 @@ class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func toggleVerboseLog() {
         KeyboardMonitor.shared.verboseLogging.toggle()
         verboseLogMenuItem.state = KeyboardMonitor.shared.verboseLogging ? .on : .off
+    }
+
+    @objc private func togglePerAppMemory() {
+        KeyboardMonitor.shared.perAppLayoutMemory.toggle()
+        perAppMemoryMenuItem.state = KeyboardMonitor.shared.perAppLayoutMemory ? .on : .off
     }
 
     @objc private func setInputSourceOverride(_ sender: NSMenuItem) {

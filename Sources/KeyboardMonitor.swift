@@ -31,6 +31,7 @@ class KeyboardMonitor {
     private static let kBlacklist     = "blacklist"
     private static let kUseClipboard  = "useClipboardInjection"
     private static let kVerboseLog    = "verboseLogging"
+    private static let kPerAppMemory  = "perAppLayoutMemory"
 
     private static let defaultBlacklist: [String] = [
         "com.apple.Terminal",
@@ -63,6 +64,9 @@ class KeyboardMonitor {
     var verboseLogging: Bool {
         didSet { UserDefaults.standard.set(verboseLogging, forKey: Self.kVerboseLog) }
     }
+    var perAppLayoutMemory: Bool {
+        didSet { UserDefaults.standard.set(perAppLayoutMemory, forKey: Self.kPerAppMemory) }
+    }
 
     weak var statusBarController: StatusBarController?
 
@@ -74,12 +78,14 @@ class KeyboardMonitor {
             Self.kBlacklist:    Self.defaultBlacklist,
             Self.kUseClipboard: true,
             Self.kVerboseLog:   false,
+            Self.kPerAppMemory: true,
         ])
         self.isEnabled             = d.bool(forKey: Self.kEnabled)
         self.autoDetect            = d.bool(forKey: Self.kAutoDetect)
         self.blacklist             = Set(d.stringArray(forKey: Self.kBlacklist) ?? Self.defaultBlacklist)
         self.useClipboardInjection = d.bool(forKey: Self.kUseClipboard)
         self.verboseLogging        = d.bool(forKey: Self.kVerboseLog)
+        self.perAppLayoutMemory    = d.bool(forKey: Self.kPerAppMemory)
     }
 
     // MARK: - Private state
@@ -150,18 +156,35 @@ class KeyboardMonitor {
         CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
 
-        // Reset buffer when user switches apps — mid-word Cmd+Tab leaves stale chars.
+        // App switch: clear buffer + restore the layout the user last had in
+        // the newly-active app (per-app layout memory).
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: .main
         ) { [weak self] note in
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            // Skip self-activation (e.g. clicking our own status bar menu).
             if app?.bundleIdentifier == Bundle.main.bundleIdentifier { return }
             self?.wordBuffer.removeAll()
             self?.wordKeycodes.removeAll()
             self?.lastSwitch = nil
+
+            guard let self, self.perAppLayoutMemory, let bundleID = app?.bundleIdentifier else { return }
+            let current = InputSourceManager.shared.currentSourceID()
+            if let saved = InputSourceManager.shared.savedLayout(forApp: bundleID) {
+                if saved != current {
+                    InputSourceManager.shared.switchToSource(id: saved)
+                    if self.verboseLogging {
+                        kbLog.notice("per-app restore: \(bundleID, privacy: .public) → \(saved, privacy: .public)")
+                    }
+                }
+            } else if let current {
+                // First visit — seed the memory with whatever's active right now.
+                InputSourceManager.shared.rememberLayout(current, forApp: bundleID)
+                if self.verboseLogging {
+                    kbLog.notice("per-app seed: \(bundleID, privacy: .public) ← \(current, privacy: .public)")
+                }
+            }
         }
 
         // Reset buffer on system input-source switch (Cmd+Space / Caps / etc.).
@@ -178,12 +201,26 @@ class KeyboardMonitor {
             let verbose = self?.verboseLogging ?? false
             if current == last {
                 if verbose { kbLog.notice("layout-notif: own (id=\(current, privacy: .public)) — skip") }
+                // Still remember own-initiated switches per app — auto-correction
+                // updates the per-app layout memory.
+                if let self, self.perAppLayoutMemory,
+                   let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+                   bundleID != Bundle.main.bundleIdentifier {
+                    InputSourceManager.shared.rememberLayout(current, forApp: bundleID)
+                }
                 return
             }
             if verbose { kbLog.notice("layout-notif: external (current=\(current, privacy: .public) vs last=\(last, privacy: .public)) — clear buffer") }
             self?.wordBuffer.removeAll()
             self?.wordKeycodes.removeAll()
             self?.lastSwitch = nil
+
+            // External switch (Cmd+Space etc.) — record for the front app.
+            if let self, self.perAppLayoutMemory,
+               let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+               bundleID != Bundle.main.bundleIdentifier {
+                InputSourceManager.shared.rememberLayout(current, forApp: bundleID)
+            }
         }
     }
 
