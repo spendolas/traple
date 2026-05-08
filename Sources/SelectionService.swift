@@ -1,0 +1,50 @@
+import Cocoa
+import ApplicationServices
+
+/// Read / replace the currently-selected text in the focused UI element via AX.
+/// Supports apps that implement standard text accessibility (most native +
+/// many cross-platform editors). Electron / web inputs may silently fail.
+enum SelectionService {
+
+    static func currentSelection() -> String? {
+        let system = AXUIElementCreateSystemWide()
+
+        var focusedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            system, kAXFocusedUIElementAttribute as CFString, &focusedRef
+        ) == .success, let raw = focusedRef else { return nil }
+        let element = raw as! AXUIElement
+
+        var rangeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            element, kAXSelectedTextRangeAttribute as CFString, &rangeRef
+        ) == .success, let rawRange = rangeRef,
+            CFGetTypeID(rawRange) == AXValueGetTypeID() else { return nil }
+        var range = CFRange(location: 0, length: 0)
+        guard AXValueGetValue(rawRange as! AXValue, .cfRange, &range),
+              range.length > 0 else { return nil }
+
+        var textRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            element, kAXSelectedTextAttribute as CFString, &textRef
+        ) == .success, let text = textRef as? String, !text.isEmpty else { return nil }
+
+        return text
+    }
+
+    /// Replace the current selection with `text`. Returns false if AX rejects.
+    @discardableResult
+    static func replaceSelection(with text: String) -> Bool {
+        let system = AXUIElementCreateSystemWide()
+
+        var focusedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            system, kAXFocusedUIElementAttribute as CFString, &focusedRef
+        ) == .success, let raw = focusedRef else { return false }
+        let element = raw as! AXUIElement
+
+        return AXUIElementSetAttributeValue(
+            element, kAXSelectedTextAttribute as CFString, text as CFString
+        ) == .success
+    }
+}

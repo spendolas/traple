@@ -1,0 +1,99 @@
+# Traple
+
+macOS menu-bar keyboard layout corrector. Detects words typed in the wrong
+layout (RU↔EN primarily, ES heuristic), deletes them, and retypes them in
+the correct one — the Punto Switcher / Caramba pattern, native, open source,
+small.
+
+- Auto-detect on word terminator (space, comma, period, etc.)
+- Left-Option clean-tap = "smart convert": relayouts the current selection,
+  undoes the last auto-switch, or manually switches the current word —
+  whichever applies
+- Per-app blacklist (terminals, password managers, IDEs default-disabled)
+- Layout-source picker for users with non-canonical TIS sources (Dvorak,
+  British, Russian – PC, etc.)
+- Clipboard-paste injection (default) for reliability across most apps;
+  unicode-event fallback toggleable
+- Trigram + wordlist detection (no false positives on `myth`, `try`, `gym`,
+  `cnhfyyjv` correctly converts to `странном`)
+- Stable signing identity → Accessibility permission survives rebuilds
+
+## Build
+
+```bash
+./build.sh
+```
+
+Universal binary (arm64 + x86_64), macOS 12+, no Xcode project, no SPM. Just
+`swiftc Sources/*.swift`. Codesigning expects a self-signed `Traple Dev`
+cert in your login keychain — see [Setup](#setup) below.
+
+## Setup
+
+One-time, to get a stable code-signing identity (so Accessibility permission
+isn't revoked on every rebuild):
+
+1. Open **Keychain Access → Certificate Assistant → Create a Certificate…**
+2. Name: `Traple Dev`
+3. Identity Type: `Self Signed Root`
+4. Certificate Type: `Code Signing`
+5. Click **Create → Continue → Done**.
+
+Trust it for code signing:
+
+```bash
+security find-certificate -c "Traple Dev" -p > /tmp/traple-dev.pem
+security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db \
+  -p codeSign /tmp/traple-dev.pem
+rm /tmp/traple-dev.pem
+```
+
+Verify:
+
+```bash
+security find-identity -v -p codesigning
+# should list: 1) ... "Traple Dev"
+```
+
+Now `./build.sh` will sign with the `Traple Dev` identity. First run will
+prompt for Accessibility — grant it once.
+
+## Architecture
+
+- `Sources/KeyboardMonitor.swift` — `CGEventTap` at `cgSessionEventTap`,
+  buffers raw keycodes (translated under current TIS layout at terminator
+  for screen-truth detection), orchestrates injection on a serial dispatch
+  queue with delays.
+- `Sources/LanguageDetector.swift` — wordlist short-circuit + trigram
+  plausibility delta for RU↔EN; curated ñ-word list for Spanish.
+- `Sources/LanguagePlausibility.swift` — lazy-loaded JSON resources,
+  log-probability scoring.
+- `Sources/InputSourceManager.swift` — TIS source selection, per-locale
+  override, last-set-source-ID gating for own-vs-external switch detection.
+- `Sources/SelectionService.swift` — AX read/write of selected text for
+  selection-relayout via Option-tap.
+- `Sources/StatusBarController.swift` — `NSStatusItem` menu, dynamic per-app
+  blacklist toggle, `Input Sources` and `Advanced` submenus.
+- `Sources/AppDelegate.swift`, `Sources/main.swift` — `.accessory` app,
+  Accessibility-permission polling.
+
+## Why not `keyboardSetUnicodeString`?
+
+`event.keyboardGetUnicodeString` returns chars per layout-at-event-creation.
+Most NSTextView-based apps re-translate keycodes via `UCKeyTranslate` under
+the layout active at insertion time. When the system flips layouts mid-word
+(per-app input source memory, auto-language detection in macOS 15+, Cmd+Space,
+etc.), our buffer view of the typed word and the document's view diverge —
+detection runs on stale chars and either skips or swaps the wrong direction.
+
+Solution: Traple buffers raw `(keycode, shift)` pairs and translates them via
+`UCKeyTranslate` under the **current** TIS layout at terminator time. That
+matches what the document actually contains, regardless of mid-word flips.
+
+## License
+
+MIT. Trigrams and wordlists vendored from
+[graninilya/keyswitcher](https://github.com/graninilya/keyswitcher) (MIT).
+Injection pattern modelled on
+[rshagiev/punto-switcher](https://github.com/rshagiev/punto-switcher) (MIT).
+See [LICENSE](LICENSE).
