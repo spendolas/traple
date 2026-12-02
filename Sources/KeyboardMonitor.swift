@@ -663,7 +663,7 @@ class KeyboardMonitor {
 
     /// Selection read via Cmd+C, replaced via Cmd+V. Runs on the injection
     /// queue (the tap callback must not block on the target app).
-    private func convertSelectionViaClipboard() {
+    private func convertSelectionViaClipboard(knownText: String? = nil) {
         let snapshot = snapshotPasteboard()
         let pb = NSPasteboard.general
         pb.clearContents()
@@ -674,11 +674,14 @@ class KeyboardMonitor {
             defer { DispatchQueue.main.async { self.switchesInFlight -= 1 } }
 
             Thread.sleep(forTimeInterval: 0.03)
-            self.postKey(code: kVK_C, isDown: true,  flags: .maskCommand)
-            self.postKey(code: kVK_C, isDown: false, flags: .maskCommand)
-
-            var copied: String?
-            for _ in 0..<25 {
+            // AX already gave us the text: skip Cmd+C (Electron apps ignore the
+            // injected copy) and just paste over the still-selected text.
+            var copied: String? = knownText
+            if knownText == nil {
+                self.postKey(code: kVK_C, isDown: true,  flags: .maskCommand)
+                self.postKey(code: kVK_C, isDown: false, flags: .maskCommand)
+            }
+            for _ in 0..<(knownText == nil ? 25 : 0) {
                 Thread.sleep(forTimeInterval: 0.01)
                 if pb.changeCount != baseline {
                     Thread.sleep(forTimeInterval: 0.01)
@@ -726,13 +729,13 @@ class KeyboardMonitor {
                 guard let self = self, self.switchesInFlight == 0 else { return }
                 if case .text(let now) = SelectionService.probe(), now == text {
                     if self.verboseLogging { kbLog.notice("AX replace ignored — clipboard fallback") }
-                    self.convertSelectionViaClipboard()
+                    self.convertSelectionViaClipboard(knownText: text)
                 }
             }
         } else {
             // AX read the selection but refused the write (browsers, some
             // Electron views) — replace it via clipboard instead.
-            convertSelectionViaClipboard()
+            convertSelectionViaClipboard(knownText: text)
         }
     }
 
