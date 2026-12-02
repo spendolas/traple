@@ -24,9 +24,14 @@ struct LanguageDetector {
         "imo", "wip", "repo", "func", "impl", "config",
     ]
 
+    /// Tokens that are valid words in BOTH layouts (`bg` ↔ `ип`). Never
+    /// converted in either direction.
+    private static let bilingualTokens: Set<String> = ["bg", "ип"]
+
     static func detectRequiredMapping(for word: String, terminator: Character?, currentLocale: String) -> LayoutMapping? {
         guard word.count >= 2 else { return nil }
         let lower = word.lowercased()
+        if bilingualTokens.contains(lower) { return nil }
 
         // Branch on the buffer's actual charset, not the system input source.
         // currentLocale is only used to disambiguate ASCII tokens (could be EN
