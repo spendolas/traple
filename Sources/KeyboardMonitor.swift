@@ -629,9 +629,11 @@ class KeyboardMonitor {
             relayoutSelection(sel)
             return
         }
-        // AX can't see the selection (Electron, web views…). With no typing
-        // state to act on, a selection is the only thing left: try via Cmd+C.
-        if case .unknown = probe, lastSwitch == nil, wordBuffer.isEmpty, lastWord == nil {
+        // With no typing state to act on, a selection is the only thing left:
+        // try via Cmd+C when AX didn't report one.
+        // Chromium/Electron can answer "no selection" even when text is selected,
+        // so `.none` is not trusted here either.
+        if lastSwitch == nil, wordBuffer.isEmpty, lastWord == nil {
             convertSelectionViaClipboard()
             return
         }
