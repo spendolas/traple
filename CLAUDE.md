@@ -59,6 +59,6 @@ Resources `Resources/{words_en,words_ru,trigrams_en,trigrams_ru}.json` are vendo
 - TIS source matching is fragile (substring match on `Russian` / `Spanish`); variants like "Russian – PC" are why the layout-source picker exists.
 - Launch-at-login on macOS 12 is untested.
 - Settings persist in `UserDefaults` (enabled, autoDetect, blacklist, clipboard injection, verbose log, per-app layouts).
-- Smart convert with an empty buffer and no selection (e.g. right after a space) does nothing; it does not yet re-convert the previous word.
+- Smart convert right after a printable terminator (space, `.`, …) with no selection re-converts the previous word (`lastWord`, dropped on any further key/click/app or layout change). With an empty buffer and no `lastWord` it does nothing.
 
 See `docs/AUDIT_PLAN.md` for planned security / stability / performance audits.

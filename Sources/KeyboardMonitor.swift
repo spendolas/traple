@@ -117,6 +117,15 @@ class KeyboardMonitor {
     }
     private var lastSwitch: SwitchRecord?
 
+    /// Word just committed by a printable terminator (typically a space) that
+    /// auto-detect left alone. Lets a smart-convert tap right after the space
+    /// re-convert it. Dropped on any further keystroke, click, app/layout change.
+    private struct CommittedWord {
+        let text: String
+        let terminator: Character
+    }
+    private var lastWord: CommittedWord?
+
     // Punto-style modifier-tap detection: down + up of same modifier with no
     // intervening keystroke and within timeout = a "smart convert" trigger.
     private struct ModifierTracking {
@@ -174,7 +183,7 @@ class KeyboardMonitor {
             if app?.bundleIdentifier == Bundle.main.bundleIdentifier { return }
             self?.wordBuffer.removeAll()
             self?.wordKeycodes.removeAll()
-            self?.lastSwitch = nil
+            self?.lastSwitch = nil; self?.lastWord = nil
 
             guard let self, self.perAppLayoutMemory, let bundleID = app?.bundleIdentifier else { return }
             let current = InputSourceManager.shared.currentSourceID()
@@ -220,7 +229,7 @@ class KeyboardMonitor {
             if verbose { kbLog.notice("layout-notif: external (current=\(current, privacy: .public) vs last=\(last, privacy: .public)) — clear buffer") }
             self?.wordBuffer.removeAll()
             self?.wordKeycodes.removeAll()
-            self?.lastSwitch = nil
+            self?.lastSwitch = nil; self?.lastWord = nil
 
             // External switch (Cmd+Space etc.) — record for the front app.
             if let self, self.perAppLayoutMemory,
@@ -255,7 +264,7 @@ class KeyboardMonitor {
         if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
             wordBuffer.removeAll()
             wordKeycodes.removeAll()
-            lastSwitch = nil
+            lastSwitch = nil; lastWord = nil
             modifierTracking?.contaminated = true
             return Unmanaged.passRetained(event)
         }
@@ -264,7 +273,7 @@ class KeyboardMonitor {
         if isBlacklistedFrontApp() {
             wordBuffer.removeAll()
             wordKeycodes.removeAll()
-            lastSwitch = nil
+            lastSwitch = nil; lastWord = nil
             return Unmanaged.passRetained(event)
         }
 
@@ -295,6 +304,7 @@ class KeyboardMonitor {
 
         // Cmd+anything (paste/cut/undo/select-all/word-nav) invalidates buffer.
         if event.flags.contains(.maskCommand) {
+            lastWord = nil
             wordBuffer.removeAll()
             wordKeycodes.removeAll()
             return Unmanaged.passRetained(event)
@@ -304,6 +314,7 @@ class KeyboardMonitor {
 
         // --- Buffer invalidation keys ---
         if isNavigationKey(code) {
+            lastWord = nil
             wordBuffer.removeAll()
             wordKeycodes.removeAll()
             return Unmanaged.passRetained(event)
@@ -311,6 +322,7 @@ class KeyboardMonitor {
 
         // --- Backspace ---
         if code == kVK_Delete {
+            lastWord = nil
             if !wordBuffer.isEmpty { wordBuffer.removeLast() }
             if !wordKeycodes.isEmpty { wordKeycodes.removeLast() }
             return Unmanaged.passRetained(event)
@@ -349,12 +361,23 @@ class KeyboardMonitor {
                     return nil
                 }
             }
+            // Remember an unconverted word ended by a printable terminator so
+            // smart-convert can still reach it. Return/Tab move the caret to
+            // a new line/field — not reachable by backspacing.
+            if !isSpecialTerminator, !wordBuffer.isEmpty {
+                lastWord = CommittedWord(
+                    text: translate(keycodes: wordKeycodes, layout: nil) ?? String(wordBuffer),
+                    terminator: char)
+            } else {
+                lastWord = nil
+            }
             wordBuffer.removeAll()
             wordKeycodes.removeAll()
             return Unmanaged.passRetained(event)
         }
 
         // --- Regular character: add to buffer ---
+        lastWord = nil
         // Reset buffer if the input source changed mid-word; otherwise the
         // buffer mixes scripts from two layouts and detection misclassifies.
         let nowID = InputSourceManager.shared.currentSourceID()
@@ -386,9 +409,11 @@ class KeyboardMonitor {
         wordKeycodes.removeAll()
     }
 
-    private func performSwitch(mapping: LayoutMapping, original: String, terminatorChar: Character?, terminatorCode: CGKeyCode?) {
+    private func performSwitch(mapping: LayoutMapping, original: String, terminatorChar: Character?, terminatorCode: CGKeyCode?, alreadyTyped trailing: String = "") {
         let converted = mapping.convert(original)
-        let originalCount = original.count
+        // `trailing` is a terminator already in the document: delete it along
+        // with the word and retype it verbatim (not layout-mapped).
+        let originalCount = original.count + trailing.count
         let useClipboard = useClipboardInjection
         let toLocale = mapping.toLocale
 
@@ -401,7 +426,7 @@ class KeyboardMonitor {
         lastSwitch = SwitchRecord(
             original: original,
             converted: converted,
-            terminator: terminatorChar.map(String.init) ?? "",
+            terminator: terminatorChar.map(String.init) ?? trailing,
             fromLocale: mapping.fromLocale
         )
 
@@ -434,13 +459,13 @@ class KeyboardMonitor {
                 DispatchQueue.main.sync {
                     let pb = NSPasteboard.general
                     pb.clearContents()
-                    pb.setString(converted, forType: .string)
+                    pb.setString(converted + trailing, forType: .string)
                 }
                 self.postKey(code: kVK_V, isDown: true,  flags: .maskCommand)
                 self.postKey(code: kVK_V, isDown: false, flags: .maskCommand)
                 Thread.sleep(forTimeInterval: 0.03)
             } else {
-                for char in converted {
+                for char in converted + trailing {
                     var utf16 = Array(String(char).utf16)
                     self.postUnicode(&utf16, isDown: true)
                     self.postUnicode(&utf16, isDown: false)
@@ -499,7 +524,7 @@ class KeyboardMonitor {
 
     private func performUndo() {
         guard let rec = lastSwitch else { return }
-        lastSwitch = nil
+        lastSwitch = nil; lastWord = nil
 
         let restored = rec.original + rec.terminator
         let deleteCount = rec.terminator.count + rec.converted.count
@@ -600,6 +625,13 @@ class KeyboardMonitor {
         }
         if lastSwitch != nil {
             performUndo()
+        } else if wordBuffer.isEmpty, let w = lastWord {
+            // Right after a space/punctuation: re-convert the word before it.
+            lastWord = nil
+            let hasCyrillic = w.text.unicodeScalars.contains { $0.value >= 0x0400 && $0.value <= 0x04FF }
+            let mapping = hasCyrillic ? LayoutMappings.russianToQwerty : LayoutMappings.qwertyToRussian
+            performSwitch(mapping: mapping, original: w.text, terminatorChar: nil, terminatorCode: nil,
+                          alreadyTyped: String(w.terminator))
         } else {
             switchCurrentWord()
         }
@@ -618,7 +650,7 @@ class KeyboardMonitor {
             InputSourceManager.shared.switchTo(locale: mapping.toLocale)
             wordBuffer.removeAll()
             wordKeycodes.removeAll()
-            lastSwitch = nil
+            lastSwitch = nil; lastWord = nil
         }
     }
 
