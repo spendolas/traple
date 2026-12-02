@@ -125,6 +125,10 @@ class KeyboardMonitor {
         var contaminated: Bool
     }
     private var modifierTracking: ModifierTracking?
+    /// Number of injections (switch/undo) still running on `injectionQueue`.
+    /// Main-thread only. While > 0, smart-convert taps are ignored so a
+    /// double-tap can't interleave a second backspace/retype run.
+    private var switchesInFlight = 0
     private static let modifierTapTimeout: TimeInterval = 0.5
     private static let smartConvertKeyCode: CGKeyCode = kVK_Option   // left Option (0x3A)
 
@@ -133,6 +137,9 @@ class KeyboardMonitor {
     func start() {
         let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue)
                               | (1 << CGEventType.flagsChanged.rawValue)
+                              | (1 << CGEventType.leftMouseDown.rawValue)
+                              | (1 << CGEventType.rightMouseDown.rawValue)
+                              | (1 << CGEventType.otherMouseDown.rawValue)
 
         let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
@@ -242,6 +249,16 @@ class KeyboardMonitor {
             return Unmanaged.passRetained(event)
         }
         guard isEnabled else { return Unmanaged.passRetained(event) }
+
+        // A mouse click moves the caret: the buffered word no longer matches
+        // what's under the cursor, and an Option+click isn't a lone tap.
+        if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
+            wordBuffer.removeAll()
+            wordKeycodes.removeAll()
+            lastSwitch = nil
+            modifierTracking?.contaminated = true
+            return Unmanaged.passRetained(event)
+        }
 
         // Blacklisted app — pass through, don't accumulate state.
         if isBlacklistedFrontApp() {
@@ -388,8 +405,10 @@ class KeyboardMonitor {
             fromLocale: mapping.fromLocale
         )
 
+        switchesInFlight += 1
         injectionQueue.async { [weak self] in
             guard let self = self else { return }
+            defer { DispatchQueue.main.async { self.switchesInFlight -= 1 } }
             let t0 = Date()
             if self.verboseLogging {
                 kbLog.notice("inject START orig='\(original, privacy: .public)' conv='\(converted, privacy: .public)' useClip=\(useClipboard, privacy: .public)")
@@ -489,8 +508,10 @@ class KeyboardMonitor {
 
         let snapshot: [NSPasteboardItem]? = useClipboard ? snapshotPasteboard() : nil
 
+        switchesInFlight += 1
         injectionQueue.async { [weak self] in
             guard let self = self else { return }
+            defer { DispatchQueue.main.async { self.switchesInFlight -= 1 } }
 
             Thread.sleep(forTimeInterval: 0.05)
             for _ in 0..<deleteCount {
@@ -572,6 +593,7 @@ class KeyboardMonitor {
     // 2. Pending auto-switch → undo it.
     // 3. Otherwise → manual switch on the current word buffer.
     private func smartConvert() {
+        guard switchesInFlight == 0 else { return }
         if let sel = SelectionService.currentSelection() {
             relayoutSelection(sel)
             return
@@ -584,7 +606,10 @@ class KeyboardMonitor {
     }
 
     private func relayoutSelection(_ text: String) {
-        let hasCyrillic = text.unicodeScalars.contains { $0.value >= 0x0400 && $0.value <= 0x04FF }
+        // Mixed selections: pick the direction by the majority script.
+        let cyrillic = text.unicodeScalars.filter { $0.value >= 0x0400 && $0.value <= 0x04FF }.count
+        let latin = text.unicodeScalars.filter { $0.isASCII && CharacterSet.letters.contains($0) }.count
+        let hasCyrillic = cyrillic > latin
         let mapping: LayoutMapping = hasCyrillic
             ? LayoutMappings.russianToQwerty
             : LayoutMappings.qwertyToRussian

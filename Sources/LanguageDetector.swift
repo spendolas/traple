@@ -3,6 +3,26 @@ import Foundation
 struct LanguageDetector {
 
     private static let trigramDeltaThreshold: Double = 2.0   // nat / trigram
+    /// 4-letter tokens carry little trigram evidence — demand a wider margin.
+    private static let shortTrigramDeltaThreshold: Double = 3.0
+    /// Tokens up to this length are converted only when the swapped form is a
+    /// real word in the target language (trigram stats are unreliable here).
+    private static let wordlistOnlyMaxLength = 3
+
+    /// English contraction suffixes after an apostrophe (he's, don't, we're…).
+    private static let englishClitics: Set<String> = ["s", "t", "re", "ve", "ll", "d", "m"]
+
+    /// Abbreviations / tech tokens that are legitimate on the EN layout but
+    /// whose layout-swap happens to look like (or be) a Russian word.
+    private static let englishAbbreviations: Set<String> = [
+        "bg", "vs", "ok", "id", "pr", "ui", "ux", "os", "db", "ip", "pc", "tv",
+        "ai", "ml", "js", "ts", "py", "sh", "cd", "ls", "rm", "mv", "cp", "gh",
+        "git", "npm", "gui", "cli", "api", "sdk", "url", "css", "html", "http",
+        "ios", "sql", "cpu", "gpu", "ram", "usb", "pdf", "png", "jpg", "gif",
+        "json", "xml", "yaml", "src", "lib", "bin", "tmp", "dev", "env", "app",
+        "cmd", "ctrl", "alt", "esc", "thx", "pls", "kbd", "fyi", "asap", "tbh",
+        "imo", "wip", "repo", "func", "impl", "config",
+    ]
 
     static func detectRequiredMapping(for word: String, terminator: Character?, currentLocale: String) -> LayoutMapping? {
         guard word.count >= 2 else { return nil }
@@ -30,12 +50,11 @@ struct LanguageDetector {
 
     private static func detectRussianOnQwerty(_ lower: String) -> LayoutMapping? {
         guard lower.allSatisfy({ $0.isASCII }) else { return nil }
-        if LanguagePlausibility.shared.contains(lower, locale: "en") { return nil }
+        if isLegitimateEnglish(lower) { return nil }
         let swapped = LayoutMappings.qwertyToRussian.convert(lower)
         guard swapped.allSatisfy(isCyrillic) else { return nil }
-        let orig = LanguagePlausibility.shared.score(lower,   locale: "en")
-        let swap = LanguagePlausibility.shared.score(swapped, locale: "ru")
-        return swap > orig + trigramDeltaThreshold ? LayoutMappings.qwertyToRussian : nil
+        return shouldConvert(original: lower, swapped: swapped, from: "en", to: "ru")
+            ? LayoutMappings.qwertyToRussian : nil
     }
 
     private static func detectEnglishOnRussian(_ lower: String) -> LayoutMapping? {
@@ -43,9 +62,41 @@ struct LanguageDetector {
         if LanguagePlausibility.shared.contains(lower, locale: "ru") { return nil }
         let swapped = LayoutMappings.russianToQwerty.convert(lower)
         guard swapped.allSatisfy({ $0.isASCII }) else { return nil }
-        let orig = LanguagePlausibility.shared.score(lower,   locale: "ru")
-        let swap = LanguagePlausibility.shared.score(swapped, locale: "en")
-        return swap > orig + trigramDeltaThreshold ? LayoutMappings.russianToQwerty : nil
+        return shouldConvert(original: lower, swapped: swapped, from: "ru", to: "en")
+            ? LayoutMappings.russianToQwerty : nil
+    }
+
+    /// Decision shared by both directions: very short tokens need a wordlist
+    /// hit on the swapped side, 4-letter tokens a wider trigram margin.
+    private static func shouldConvert(original: String, swapped: String, from: String, to: String) -> Bool {
+        // Swapped form is verifiably English (incl. contractions like "he's",
+        // which the plain wordlist lacks) → convert.
+        if to == "en", isLegitimateEnglish(swapped) { return true }
+        let n = swapped.filter { $0 != "'" }.count
+        if n <= wordlistOnlyMaxLength {
+            return LanguagePlausibility.shared.contains(swapped, locale: to)
+        }
+        let orig = LanguagePlausibility.shared.score(original, locale: from)
+        let swap = LanguagePlausibility.shared.score(swapped,  locale: to)
+        let threshold = n == 4 ? shortTrigramDeltaThreshold : trigramDeltaThreshold
+        return swap > orig + threshold
+    }
+
+    /// True for tokens that are already valid English: wordlist hits,
+    /// contractions / possessives ("he's", "don't"), trailing-apostrophe
+    /// plurals ("dogs'"), and common abbreviations.
+    private static func isLegitimateEnglish(_ lower: String) -> Bool {
+        let plain = lower.replacingOccurrences(of: "\u{2019}", with: "'")
+        if englishAbbreviations.contains(plain) { return true }
+        if LanguagePlausibility.shared.contains(plain, locale: "en") { return true }
+        guard plain.contains("'") else { return false }
+        // Leading apostrophe is the Russian "э" key — don't strip it.
+        let parts = plain.split(separator: "'", omittingEmptySubsequences: false).map(String.init)
+        if parts.count == 2, !parts[0].isEmpty, parts[0].allSatisfy({ $0.isLetter }) {
+            if englishClitics.contains(parts[1]) { return true }
+            if parts[1].isEmpty, LanguagePlausibility.shared.contains(parts[0], locale: "en") { return true }
+        }
+        return false
     }
 
     // MARK: - Spanish detection
