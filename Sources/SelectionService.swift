@@ -6,6 +6,36 @@ import ApplicationServices
 /// many cross-platform editors). Electron / web inputs may silently fail.
 enum SelectionService {
 
+    enum Probe {
+        case text(String)   // AX reports a non-empty selection
+        case none           // AX works and reports no selection
+        case unknown        // AX can't tell (Electron, web views, terminals…)
+    }
+
+    static func probe() -> Probe {
+        let system = AXUIElementCreateSystemWide()
+        var focusedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            system, kAXFocusedUIElementAttribute as CFString, &focusedRef
+        ) == .success, let raw = focusedRef else { return .unknown }
+        let element = raw as! AXUIElement
+
+        var rangeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            element, kAXSelectedTextRangeAttribute as CFString, &rangeRef
+        ) == .success, let rawRange = rangeRef,
+            CFGetTypeID(rawRange) == AXValueGetTypeID() else { return .unknown }
+        var range = CFRange(location: 0, length: 0)
+        guard AXValueGetValue(rawRange as! AXValue, .cfRange, &range) else { return .unknown }
+        if range.length == 0 { return .none }
+
+        var textRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            element, kAXSelectedTextAttribute as CFString, &textRef
+        ) == .success, let text = textRef as? String, !text.isEmpty else { return .unknown }
+        return .text(text)
+    }
+
     static func currentSelection() -> String? {
         let system = AXUIElementCreateSystemWide()
 

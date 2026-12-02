@@ -19,6 +19,7 @@ private let kVK_ForwardDel:  CGKeyCode = 0x75
 private let kVK_Option:    CGKeyCode = 0x3A
 private let kVK_RightOpt:  CGKeyCode = 0x3D
 private let kVK_V:         CGKeyCode = 0x09
+private let kVK_C:         CGKeyCode = 0x08
 
 // Marker stamped on events we inject so we can skip re-processing them.
 private let kInjectionMarker: Int64 = 0x4C53574954434852
@@ -122,7 +123,7 @@ class KeyboardMonitor {
     /// re-convert it. Dropped on any further keystroke, click, app/layout change.
     private struct CommittedWord {
         let text: String
-        let terminator: Character
+        let terminator: String
     }
     private var lastWord: CommittedWord?
 
@@ -367,7 +368,7 @@ class KeyboardMonitor {
             if !isSpecialTerminator, !wordBuffer.isEmpty {
                 lastWord = CommittedWord(
                     text: translate(keycodes: wordKeycodes, layout: nil) ?? String(wordBuffer),
-                    terminator: char)
+                    terminator: String(char))
             } else {
                 lastWord = nil
             }
@@ -577,6 +578,10 @@ class KeyboardMonitor {
 
         wordBuffer.removeAll()
         wordKeycodes.removeAll()
+        // Keep the word reachable so the next tap converts it again (toggle),
+        // unless the terminator was a control key (Esc).
+        let ctl = rec.terminator.unicodeScalars.contains { $0.value < 0x20 }
+        lastWord = ctl ? nil : CommittedWord(text: rec.original, terminator: rec.terminator)
     }
 
     // MARK: - Event posting helpers
@@ -619,8 +624,15 @@ class KeyboardMonitor {
     // 3. Otherwise → manual switch on the current word buffer.
     private func smartConvert() {
         guard switchesInFlight == 0 else { return }
-        if let sel = SelectionService.currentSelection() {
+        let probe = SelectionService.probe()
+        if case .text(let sel) = probe {
             relayoutSelection(sel)
+            return
+        }
+        // AX can't see the selection (Electron, web views…). With no typing
+        // state to act on, a selection is the only thing left: try via Cmd+C.
+        if case .unknown = probe, lastSwitch == nil, wordBuffer.isEmpty, lastWord == nil {
+            convertSelectionViaClipboard()
             return
         }
         if lastSwitch != nil {
@@ -631,26 +643,78 @@ class KeyboardMonitor {
             let hasCyrillic = w.text.unicodeScalars.contains { $0.value >= 0x0400 && $0.value <= 0x04FF }
             let mapping = hasCyrillic ? LayoutMappings.russianToQwerty : LayoutMappings.qwertyToRussian
             performSwitch(mapping: mapping, original: w.text, terminatorChar: nil, terminatorCode: nil,
-                          alreadyTyped: String(w.terminator))
+                          alreadyTyped: w.terminator)
         } else {
             switchCurrentWord()
         }
     }
 
-    private func relayoutSelection(_ text: String) {
-        // Mixed selections: pick the direction by the majority script.
+    /// Mixed selections: pick the direction by the majority script.
+    private func selectionMapping(for text: String) -> LayoutMapping {
         let cyrillic = text.unicodeScalars.filter { $0.value >= 0x0400 && $0.value <= 0x04FF }.count
         let latin = text.unicodeScalars.filter { $0.isASCII && CharacterSet.letters.contains($0) }.count
-        let hasCyrillic = cyrillic > latin
-        let mapping: LayoutMapping = hasCyrillic
-            ? LayoutMappings.russianToQwerty
-            : LayoutMappings.qwertyToRussian
+        return cyrillic > latin ? LayoutMappings.russianToQwerty : LayoutMappings.qwertyToRussian
+    }
+
+    /// Selection read via Cmd+C, replaced via Cmd+V. Runs on the injection
+    /// queue (the tap callback must not block on the target app).
+    private func convertSelectionViaClipboard() {
+        let snapshot = snapshotPasteboard()
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        let baseline = pb.changeCount
+        switchesInFlight += 1
+        injectionQueue.async { [weak self] in
+            guard let self = self else { return }
+            defer { DispatchQueue.main.async { self.switchesInFlight -= 1 } }
+
+            Thread.sleep(forTimeInterval: 0.03)
+            self.postKey(code: kVK_C, isDown: true,  flags: .maskCommand)
+            self.postKey(code: kVK_C, isDown: false, flags: .maskCommand)
+
+            var copied: String?
+            for _ in 0..<25 {
+                Thread.sleep(forTimeInterval: 0.01)
+                if pb.changeCount != baseline {
+                    Thread.sleep(forTimeInterval: 0.01)
+                    copied = pb.string(forType: .string)
+                    break
+                }
+            }
+            guard let text = copied, !text.isEmpty else {
+                DispatchQueue.main.async { self.restorePasteboard(snapshot) }   // nothing was selected
+                return
+            }
+            let mapping = self.selectionMapping(for: text)
+            let converted = mapping.convert(text)
+            DispatchQueue.main.sync {
+                pb.clearContents()
+                pb.setString(converted, forType: .string)
+            }
+            self.postKey(code: kVK_V, isDown: true,  flags: .maskCommand)
+            self.postKey(code: kVK_V, isDown: false, flags: .maskCommand)
+            Thread.sleep(forTimeInterval: 0.03)
+            DispatchQueue.main.sync {
+                InputSourceManager.shared.switchTo(locale: mapping.toLocale)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                self.restorePasteboard(snapshot)
+            }
+        }
+    }
+
+    private func relayoutSelection(_ text: String) {
+        let mapping = selectionMapping(for: text)
         let converted = mapping.convert(text)
         if SelectionService.replaceSelection(with: converted) {
             InputSourceManager.shared.switchTo(locale: mapping.toLocale)
             wordBuffer.removeAll()
             wordKeycodes.removeAll()
             lastSwitch = nil; lastWord = nil
+        } else {
+            // AX read the selection but refused the write (browsers, some
+            // Electron views) — replace it via clipboard instead.
+            convertSelectionViaClipboard()
         }
     }
 
