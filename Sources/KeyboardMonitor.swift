@@ -713,6 +713,15 @@ class KeyboardMonitor {
             wordBuffer.removeAll()
             wordKeycodes.removeAll()
             lastSwitch = nil; lastWord = nil
+            // Chromium/Electron report success but ignore the AX write. If the
+            // same text is still selected a moment later, redo it via clipboard.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                guard let self = self, self.switchesInFlight == 0 else { return }
+                if case .text(let now) = SelectionService.probe(), now == text {
+                    if self.verboseLogging { kbLog.notice("AX replace ignored — clipboard fallback") }
+                    self.convertSelectionViaClipboard()
+                }
+            }
         } else {
             // AX read the selection but refused the write (browsers, some
             // Electron views) — replace it via clipboard instead.
