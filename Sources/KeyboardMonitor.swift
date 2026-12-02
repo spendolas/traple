@@ -704,12 +704,14 @@ class KeyboardMonitor {
             }
             self.postKey(code: kVK_V, isDown: true,  flags: .maskCommand)
             self.postKey(code: kVK_V, isDown: false, flags: .maskCommand)
-            Thread.sleep(forTimeInterval: 0.03)
+            Thread.sleep(forTimeInterval: 0.05)
             if self.verboseLogging { kbLog.notice("clip-paste: pasted \(converted.count) chars") }
             DispatchQueue.main.sync {
                 InputSourceManager.shared.switchTo(locale: mapping.toLocale)
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            // Electron reads the pasteboard late; restoring too early pastes the
+            // user's OLD clipboard instead of the converted text.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
                 self.restorePasteboard(snapshot)
             }
         }
