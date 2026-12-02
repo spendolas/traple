@@ -625,6 +625,9 @@ class KeyboardMonitor {
     private func smartConvert() {
         guard switchesInFlight == 0 else { return }
         let probe = SelectionService.probe()
+        if verboseLogging {
+            kbLog.notice("smart-convert: probe=\(String(describing: probe), privacy: .private) front=\(self.frontAppBundleID() ?? "?", privacy: .public) buf=\(self.wordBuffer.count) lastSwitch=\(self.lastSwitch != nil) lastWord=\(self.lastWord != nil)")
+        }
         if case .text(let sel) = probe {
             relayoutSelection(sel)
             return
@@ -683,6 +686,9 @@ class KeyboardMonitor {
                     break
                 }
             }
+            if self.verboseLogging {
+                kbLog.notice("clip-copy: \(copied == nil ? "TIMEOUT (nothing copied)" : "got \(copied!.count) chars", privacy: .public) changeCount \(baseline)→\(pb.changeCount)")
+            }
             guard let text = copied, !text.isEmpty else {
                 DispatchQueue.main.async { self.restorePasteboard(snapshot) }   // nothing was selected
                 return
@@ -696,6 +702,7 @@ class KeyboardMonitor {
             self.postKey(code: kVK_V, isDown: true,  flags: .maskCommand)
             self.postKey(code: kVK_V, isDown: false, flags: .maskCommand)
             Thread.sleep(forTimeInterval: 0.03)
+            if self.verboseLogging { kbLog.notice("clip-paste: pasted \(converted.count) chars") }
             DispatchQueue.main.sync {
                 InputSourceManager.shared.switchTo(locale: mapping.toLocale)
             }
