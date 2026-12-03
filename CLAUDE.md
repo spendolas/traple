@@ -12,60 +12,54 @@ Traple — macOS menu bar app (Swift, no Xcode project, no SPM). Detects words t
 ./build.sh
 ```
 
-`build.sh` does: clean `build/`, compile `Sources/*.swift` twice (arm64 + x86_64, macOS 12.0 target), `lipo` into a universal binary, copy `Resources/Info.plist` (and `Resources/AppIcon.icns` if present), `rm -rf /Applications/Traple.app`, copy bundle, `open` it. No incremental builds — every run is a full clean rebuild. Requires Xcode CLI tools only; no SPM, no `xcodebuild`.
+`build.sh`: clean `build/`, compile `Sources/*.swift` twice (arm64 + x86_64, macOS 12.0 target), `lipo` into a universal binary, copy `Resources/Info.plist`, optional `AppIcon.icns`, and all `Resources/*.json`, codesign with the self-signed `Traple Dev` identity (see README Setup — keeps the Accessibility grant stable), kill the running instance, replace `/Applications/Traple.app`, open it. Full clean rebuild every time. Needs Xcode CLI tools only.
 
-Icon (one-time, requires Pillow): `python3 make_icon.py` → `Resources/AppIcon.icns`. Build still works without it.
+Icon (one-time, requires Pillow): `python3 make_icon.py` → `Resources/AppIcon.icns` (optional).
 
-There are no tests, no lint, no CI.
+There are no tests, no lint, no CI. It only builds on macOS (Cocoa/Carbon). Detection logic can be sanity-checked off-device by porting it to a script that reads `Resources/*.json`.
 
-## Repo state vs. TRAPLE_HANDOFF.md — IMPORTANT
+## Layout of `Sources/`
 
-`TRAPLE_HANDOFF.md` describes the intended design. Actual checked-in state is **incomplete** and will not compile as-is:
+- `main.swift` / `AppDelegate.swift` — entry point (.accessory policy), Accessibility polling, owns `StatusBarController` + `KeyboardMonitor.shared`.
+- `KeyboardMonitor.swift` — `CGEventTap` (keyDown, flagsChanged, mouse-down), word buffer, switch/undo orchestration, Left-Option smart convert, per-app blacklist and layout memory.
+- `LanguageDetector.swift` — RU↔EN detection + narrow Spanish heuristic.
+- `LanguagePlausibility.swift` — lazy-loads trigram/wordlist JSON from the bundle.
+- `LayoutMappings.swift` — `LayoutMapping` char maps (QWERTY↔ЙЦУКЕН, QWERTY↔Spanish ISO).
+- `InputSourceManager.swift` — Carbon TIS switching, layout-source overrides, per-app layout storage.
+- `SelectionService.swift` — AX read/replace of the selected text (used by smart convert).
+- `StatusBarController.swift` — menu bar menu, toggles, launch-at-login (`SMAppService` on 13+, LaunchAgent plist on 12).
 
-Present in `Sources/`:
-- `KeyboardMonitor.swift` — `CGEventTap`, word buffer, switch orchestration
-- `StatusBarController.swift` — `NSStatusItem` menu, launch-at-login (`SMAppService` on 13+, LaunchAgent plist fallback on 12)
+`TRAPLE_HANDOFF.md` (gitignored, local only) is the older design doc; trust the code over it.
 
-Referenced but **missing** (must be created before `./build.sh` succeeds):
-- `main.swift` — `NSApplication` entry point, `.accessory` policy
-- `AppDelegate.swift` — lifecycle, polls Accessibility permission, owns `StatusBarController` + `KeyboardMonitor.shared`
-- `LanguageDetector.swift` — must expose `static func detectRequiredMapping(for:currentLocale:) -> LayoutMapping?`
-- `LayoutMappings.swift` — must expose `struct LayoutMapping` with `convert(_:) -> String` and `toLocale: String`, plus `static let qwertyToRussian` / `russianToQwerty` (and Spanish pair)
-- `InputSourceManager.swift` — `shared.currentLocale() -> String` and `shared.switchTo(locale:)` via Carbon TIS
-- `Resources/Info.plist` — `build.sh` line 30 hard-fails without it (`LSUIElement=YES`, bundle id `com.traple.app`)
+## Event handling
 
-When asked to "build" or "run", do not assume it currently compiles. First check what's actually in `Sources/` and `Resources/`.
+Single-process; tap callback runs on the main runloop. Text injection runs on `injectionQueue` (serial, background) and hops to main for pasteboard/TIS calls.
 
-## Architecture (the parts that exist)
-
-Single-process, main-thread-only event loop. No threading, no async.
-
-- `KeyboardMonitor.shared` owns a `CGEventTap` at `.cgSessionEventTap` / `.headInsertEventTap`, mask `keyDown` only. Tap callback runs synchronously on main runloop.
-- The tap's userInfo is an unretained opaque `self` pointer; lifetime is fine because `KeyboardMonitor.shared` is a singleton.
-- `wordBuffer: [Character]` accumulates typed chars. Mutated by: regular char append, backspace pop, navigation key clear, terminator flush.
-- **Injection loop avoidance**: every event we post is stamped with `kInjectionMarker` (private `Int64 = 0x4C53574954_43485200`) via `.eventSourceUserData`. The first check in `handle(...)` short-circuits any event carrying that marker. Do not change the marker without updating both `postKey` and `postUnicode`.
-- Switch flow (`performSwitch`): for each char in original, post `kVK_Delete` down/up via `injectionSource` (`.privateState`); then post each converted char as a unicode keyDown/keyUp pair via `keyboardSetUnicodeString`; replay the original terminator (copied + marker-stamped) so word-final punctuation isn't lost; then `TISSelectInputSource` via `InputSourceManager`. `wordBuffer` is reset to the converted chars so further backspaces stay in sync.
-- Terminator set: `" \t\r\n.,!?;:()[]{}\""` plus `kVK_Return` / `kVK_Tab` / `kVK_Escape` keycodes.
-- Manual switch (`switchCurrentWord`, called from menu) picks mapping based on current locale (`ru` → russian-to-qwerty, else qwerty-to-russian). Spanish has no manual-mode handling here.
-
-Permissions: Accessibility is mandatory for the tap. The (missing) `AppDelegate` is supposed to poll for it every second on launch.
-
-## Known gotchas (call out before "fixing")
-
-- **Buffer desyncs on mouse click mid-word.** Tap doesn't see clicks; next terminator will rewrite the wrong text. Shared with Punto Switcher; no fix planned.
-- **Inject timing in Electron / terminals / web inputs** (VS Code, Slack, iTerm2). Backspace+retype can misfire. If touching this, consider `usleep` between events or pasteboard swap — don't claim a fix without testing in those apps.
-- **TIS source matching is fragile** — `InputSourceManager.switchTo(locale:)` is intended to substring-match `"Russian"` / `"Spanish"` / `"ES"` in the source ID. Variants like "Russian – PC" will silently miss.
-- **Spanish auto-detect is narrow by design** — only triggers on `;`/`:` mid-word (mistyped ñ/Ñ). Don't widen it without thinking through false positives on English code/text.
-- **Launch-at-login on macOS 12 path is untested.** Writes `~/Library/LaunchAgents/com.traple.app.plist` and `launchctl load`s it.
-- **No preferences persistence.** `autoDetect` is in-memory; resets to `true` on relaunch. Don't add `UserDefaults` plumbing unless asked.
+- Every injected event is stamped with `kInjectionMarker` via `.eventSourceUserData`; `handle(...)` short-circuits on it. Keep `postKey` and `postUnicode` in sync if you change it.
+- `wordBuffer` + `wordKeycodes` accumulate typed chars. Cleared on: terminator, navigation key, Cmd+key, mouse click, app switch, external input-source change, layout shift mid-word.
+- Auto-detect fires on terminators (`" \t\r\n.,!?;:()[]{}\""`, Esc); Return/Tab end the word but never convert. The apostrophe is NOT a terminator (it is the `э` key and part of contractions).
+- Injection: pre-delay → backspaces → paste (default, clipboard snapshot restored after 0.3 s) or unicode events → switch input source → replay terminator. `lastSwitch` is stored for undo.
+- `switchesInFlight` counts running injections; Left-Option taps are ignored while > 0.
+- Left-Option clean tap (<0.5 s, no other key/click in between) = smart convert: selection via AX → undo last auto-switch → manual convert of the buffer.
 
 ## Language detection
 
-`LanguageDetector` uses **wordlist short-circuit + trigram-plausibility delta** for RU↔EN:
+`LanguageDetector` (RU↔EN):
 
-1. If token matches `wordsEn`/`wordsRu` for the source language → skip (real word, leave alone).
-2. Else compute `score(orig, currentLocale)` and `score(swapped, otherLocale)` from char-trigram log-probability tables. Convert iff `swap > orig + 2.0` nat/trigram.
+1. Tokens < 2 chars are ignored.
+2. EN-side skips: wordlist hit, English contractions/possessives (`he's`, `don't`, `dogs'`), and a curated abbreviation set (`bg`, `vs`, `ok`, `gh`, …). A leading apostrophe is treated as the Russian `э` key.
+3. Tokens of ≤3 letters convert only if the swapped form is in the target-language wordlist (trigrams are unreliable that short). 4-letter tokens need a trigram margin of 3.0 nat, longer ones 2.0.
+4. RU→EN additionally converts when the swapped form is a verified English contraction.
 
-Resources at `Resources/{words_en,words_ru,trigrams_en,trigrams_ru}.json` are vendored verbatim from [graninilya/keyswitcher](https://github.com/graninilya/keyswitcher) (MIT). `LanguagePlausibility` (singleton) lazy-loads them at first access via `Bundle.main.url(forResource:withExtension:)`. If load fails the detector becomes inert (no false conversions).
+Resources `Resources/{words_en,words_ru,trigrams_en,trigrams_ru}.json` are vendored from [graninilya/keyswitcher](https://github.com/graninilya/keyswitcher) (MIT). If loading fails the detector is inert. Spanish detection is a separate, intentionally narrow `;`/`:` (ñ) heuristic — don't widen it without thinking about English code/text.
 
-Bundle weight: ~4.5 MB JSON. Spanish detection still uses the narrow `;`/`:` heuristic — separate codepath.
+## Known gotchas
+
+- Inject timing in Electron / terminals / web inputs (VS Code, Slack, iTerm2) can misfire; don't claim a fix without testing there.
+- TIS source matching is fragile (substring match on `Russian` / `Spanish`); variants like "Russian – PC" are why the layout-source picker exists.
+- Launch-at-login on macOS 12 is untested.
+- Settings persist in `UserDefaults` (enabled, autoDetect, blacklist, clipboard injection, verbose log, per-app layouts).
+- Smart convert selection: AX first; if AX can't read it (`probe() == .unknown`, e.g. Electron) and there's no typing state, or AX refuses the write, it falls back to Cmd+C → convert → Cmd+V (clipboard restored). Undoing an auto-switch keeps the word as `lastWord`, so repeated taps toggle.
+- Smart convert right after a printable terminator (space, `.`, …) with no selection re-converts the previous word (`lastWord`, dropped on any further key/click/app or layout change). With an empty buffer and no `lastWord` it does nothing.
+
+See `docs/AUDIT_PLAN.md` for planned security / stability / performance audits.

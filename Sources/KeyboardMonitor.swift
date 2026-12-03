@@ -19,6 +19,7 @@ private let kVK_ForwardDel:  CGKeyCode = 0x75
 private let kVK_Option:    CGKeyCode = 0x3A
 private let kVK_RightOpt:  CGKeyCode = 0x3D
 private let kVK_V:         CGKeyCode = 0x09
+private let kVK_C:         CGKeyCode = 0x08
 
 // Marker stamped on events we inject so we can skip re-processing them.
 private let kInjectionMarker: Int64 = 0x4C53574954434852
@@ -117,6 +118,15 @@ class KeyboardMonitor {
     }
     private var lastSwitch: SwitchRecord?
 
+    /// Word just committed by a printable terminator (typically a space) that
+    /// auto-detect left alone. Lets a smart-convert tap right after the space
+    /// re-convert it. Dropped on any further keystroke, click, app/layout change.
+    private struct CommittedWord {
+        let text: String
+        let terminator: String
+    }
+    private var lastWord: CommittedWord?
+
     // Punto-style modifier-tap detection: down + up of same modifier with no
     // intervening keystroke and within timeout = a "smart convert" trigger.
     private struct ModifierTracking {
@@ -125,6 +135,10 @@ class KeyboardMonitor {
         var contaminated: Bool
     }
     private var modifierTracking: ModifierTracking?
+    /// Number of injections (switch/undo) still running on `injectionQueue`.
+    /// Main-thread only. While > 0, smart-convert taps are ignored so a
+    /// double-tap can't interleave a second backspace/retype run.
+    private var switchesInFlight = 0
     private static let modifierTapTimeout: TimeInterval = 0.5
     private static let smartConvertKeyCode: CGKeyCode = kVK_Option   // left Option (0x3A)
 
@@ -133,6 +147,9 @@ class KeyboardMonitor {
     func start() {
         let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue)
                               | (1 << CGEventType.flagsChanged.rawValue)
+                              | (1 << CGEventType.leftMouseDown.rawValue)
+                              | (1 << CGEventType.rightMouseDown.rawValue)
+                              | (1 << CGEventType.otherMouseDown.rawValue)
 
         let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
@@ -167,7 +184,7 @@ class KeyboardMonitor {
             if app?.bundleIdentifier == Bundle.main.bundleIdentifier { return }
             self?.wordBuffer.removeAll()
             self?.wordKeycodes.removeAll()
-            self?.lastSwitch = nil
+            self?.lastSwitch = nil; self?.lastWord = nil
 
             guard let self, self.perAppLayoutMemory, let bundleID = app?.bundleIdentifier else { return }
             let current = InputSourceManager.shared.currentSourceID()
@@ -213,7 +230,7 @@ class KeyboardMonitor {
             if verbose { kbLog.notice("layout-notif: external (current=\(current, privacy: .public) vs last=\(last, privacy: .public)) — clear buffer") }
             self?.wordBuffer.removeAll()
             self?.wordKeycodes.removeAll()
-            self?.lastSwitch = nil
+            self?.lastSwitch = nil; self?.lastWord = nil
 
             // External switch (Cmd+Space etc.) — record for the front app.
             if let self, self.perAppLayoutMemory,
@@ -243,11 +260,21 @@ class KeyboardMonitor {
         }
         guard isEnabled else { return Unmanaged.passRetained(event) }
 
+        // A mouse click moves the caret: the buffered word no longer matches
+        // what's under the cursor, and an Option+click isn't a lone tap.
+        if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
+            wordBuffer.removeAll()
+            wordKeycodes.removeAll()
+            lastSwitch = nil; lastWord = nil
+            modifierTracking?.contaminated = true
+            return Unmanaged.passRetained(event)
+        }
+
         // Blacklisted app — pass through, don't accumulate state.
         if isBlacklistedFrontApp() {
             wordBuffer.removeAll()
             wordKeycodes.removeAll()
-            lastSwitch = nil
+            lastSwitch = nil; lastWord = nil
             return Unmanaged.passRetained(event)
         }
 
@@ -278,6 +305,7 @@ class KeyboardMonitor {
 
         // Cmd+anything (paste/cut/undo/select-all/word-nav) invalidates buffer.
         if event.flags.contains(.maskCommand) {
+            lastWord = nil
             wordBuffer.removeAll()
             wordKeycodes.removeAll()
             return Unmanaged.passRetained(event)
@@ -287,6 +315,7 @@ class KeyboardMonitor {
 
         // --- Buffer invalidation keys ---
         if isNavigationKey(code) {
+            lastWord = nil
             wordBuffer.removeAll()
             wordKeycodes.removeAll()
             return Unmanaged.passRetained(event)
@@ -294,6 +323,7 @@ class KeyboardMonitor {
 
         // --- Backspace ---
         if code == kVK_Delete {
+            lastWord = nil
             if !wordBuffer.isEmpty { wordBuffer.removeLast() }
             if !wordKeycodes.isEmpty { wordKeycodes.removeLast() }
             return Unmanaged.passRetained(event)
@@ -332,12 +362,23 @@ class KeyboardMonitor {
                     return nil
                 }
             }
+            // Remember an unconverted word ended by a printable terminator so
+            // smart-convert can still reach it. Return/Tab move the caret to
+            // a new line/field — not reachable by backspacing.
+            if !isSpecialTerminator, !wordBuffer.isEmpty {
+                lastWord = CommittedWord(
+                    text: translate(keycodes: wordKeycodes, layout: nil) ?? String(wordBuffer),
+                    terminator: String(char))
+            } else {
+                lastWord = nil
+            }
             wordBuffer.removeAll()
             wordKeycodes.removeAll()
             return Unmanaged.passRetained(event)
         }
 
         // --- Regular character: add to buffer ---
+        lastWord = nil
         // Reset buffer if the input source changed mid-word; otherwise the
         // buffer mixes scripts from two layouts and detection misclassifies.
         let nowID = InputSourceManager.shared.currentSourceID()
@@ -369,9 +410,11 @@ class KeyboardMonitor {
         wordKeycodes.removeAll()
     }
 
-    private func performSwitch(mapping: LayoutMapping, original: String, terminatorChar: Character?, terminatorCode: CGKeyCode?) {
+    private func performSwitch(mapping: LayoutMapping, original: String, terminatorChar: Character?, terminatorCode: CGKeyCode?, alreadyTyped trailing: String = "") {
         let converted = mapping.convert(original)
-        let originalCount = original.count
+        // `trailing` is a terminator already in the document: delete it along
+        // with the word and retype it verbatim (not layout-mapped).
+        let originalCount = original.count + trailing.count
         let useClipboard = useClipboardInjection
         let toLocale = mapping.toLocale
 
@@ -384,12 +427,14 @@ class KeyboardMonitor {
         lastSwitch = SwitchRecord(
             original: original,
             converted: converted,
-            terminator: terminatorChar.map(String.init) ?? "",
+            terminator: terminatorChar.map(String.init) ?? trailing,
             fromLocale: mapping.fromLocale
         )
 
+        switchesInFlight += 1
         injectionQueue.async { [weak self] in
             guard let self = self else { return }
+            defer { DispatchQueue.main.async { self.switchesInFlight -= 1 } }
             let t0 = Date()
             if self.verboseLogging {
                 kbLog.notice("inject START orig='\(original, privacy: .public)' conv='\(converted, privacy: .public)' useClip=\(useClipboard, privacy: .public)")
@@ -415,13 +460,13 @@ class KeyboardMonitor {
                 DispatchQueue.main.sync {
                     let pb = NSPasteboard.general
                     pb.clearContents()
-                    pb.setString(converted, forType: .string)
+                    pb.setString(converted + trailing, forType: .string)
                 }
                 self.postKey(code: kVK_V, isDown: true,  flags: .maskCommand)
                 self.postKey(code: kVK_V, isDown: false, flags: .maskCommand)
                 Thread.sleep(forTimeInterval: 0.03)
             } else {
-                for char in converted {
+                for char in converted + trailing {
                     var utf16 = Array(String(char).utf16)
                     self.postUnicode(&utf16, isDown: true)
                     self.postUnicode(&utf16, isDown: false)
@@ -480,7 +525,7 @@ class KeyboardMonitor {
 
     private func performUndo() {
         guard let rec = lastSwitch else { return }
-        lastSwitch = nil
+        lastSwitch = nil; lastWord = nil
 
         let restored = rec.original + rec.terminator
         let deleteCount = rec.terminator.count + rec.converted.count
@@ -489,8 +534,10 @@ class KeyboardMonitor {
 
         let snapshot: [NSPasteboardItem]? = useClipboard ? snapshotPasteboard() : nil
 
+        switchesInFlight += 1
         injectionQueue.async { [weak self] in
             guard let self = self else { return }
+            defer { DispatchQueue.main.async { self.switchesInFlight -= 1 } }
 
             Thread.sleep(forTimeInterval: 0.05)
             for _ in 0..<deleteCount {
@@ -531,6 +578,10 @@ class KeyboardMonitor {
 
         wordBuffer.removeAll()
         wordKeycodes.removeAll()
+        // Keep the word reachable so the next tap converts it again (toggle),
+        // unless the terminator was a control key (Esc).
+        let ctl = rec.terminator.unicodeScalars.contains { $0.value < 0x20 }
+        lastWord = ctl ? nil : CommittedWord(text: rec.original, terminator: rec.terminator)
     }
 
     // MARK: - Event posting helpers
@@ -572,28 +623,121 @@ class KeyboardMonitor {
     // 2. Pending auto-switch → undo it.
     // 3. Otherwise → manual switch on the current word buffer.
     private func smartConvert() {
-        if let sel = SelectionService.currentSelection() {
+        guard switchesInFlight == 0 else { return }
+        let probe = SelectionService.probe()
+        if verboseLogging {
+            kbLog.notice("smart-convert: probe=\(String(describing: probe), privacy: .private) front=\(self.frontAppBundleID() ?? "?", privacy: .public) buf=\(self.wordBuffer.count) lastSwitch=\(self.lastSwitch != nil) lastWord=\(self.lastWord != nil)")
+        }
+        if case .text(let sel) = probe {
             relayoutSelection(sel)
+            return
+        }
+        // With no typing state to act on, a selection is the only thing left:
+        // try via Cmd+C when AX didn't report one.
+        // Chromium/Electron can answer "no selection" even when text is selected,
+        // so `.none` is not trusted here either.
+        if lastSwitch == nil, wordBuffer.isEmpty, lastWord == nil {
+            convertSelectionViaClipboard()
             return
         }
         if lastSwitch != nil {
             performUndo()
+        } else if wordBuffer.isEmpty, let w = lastWord {
+            // Right after a space/punctuation: re-convert the word before it.
+            lastWord = nil
+            let hasCyrillic = w.text.unicodeScalars.contains { $0.value >= 0x0400 && $0.value <= 0x04FF }
+            let mapping = hasCyrillic ? LayoutMappings.russianToQwerty : LayoutMappings.qwertyToRussian
+            performSwitch(mapping: mapping, original: w.text, terminatorChar: nil, terminatorCode: nil,
+                          alreadyTyped: w.terminator)
         } else {
             switchCurrentWord()
         }
     }
 
+    /// Mixed selections: pick the direction by the majority script.
+    private func selectionMapping(for text: String) -> LayoutMapping {
+        let cyrillic = text.unicodeScalars.filter { $0.value >= 0x0400 && $0.value <= 0x04FF }.count
+        let latin = text.unicodeScalars.filter { $0.isASCII && CharacterSet.letters.contains($0) }.count
+        return cyrillic > latin ? LayoutMappings.russianToQwerty : LayoutMappings.qwertyToRussian
+    }
+
+    /// Selection read via Cmd+C, replaced via Cmd+V. Runs on the injection
+    /// queue (the tap callback must not block on the target app).
+    private func convertSelectionViaClipboard(knownText: String? = nil) {
+        let snapshot = snapshotPasteboard()
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        let baseline = pb.changeCount
+        switchesInFlight += 1
+        injectionQueue.async { [weak self] in
+            guard let self = self else { return }
+            defer { DispatchQueue.main.async { self.switchesInFlight -= 1 } }
+
+            Thread.sleep(forTimeInterval: 0.03)
+            // AX already gave us the text: skip Cmd+C (Electron apps ignore the
+            // injected copy) and just paste over the still-selected text.
+            var copied: String? = knownText
+            if knownText == nil {
+                self.postKey(code: kVK_C, isDown: true,  flags: .maskCommand)
+                self.postKey(code: kVK_C, isDown: false, flags: .maskCommand)
+            }
+            for _ in 0..<(knownText == nil ? 25 : 0) {
+                Thread.sleep(forTimeInterval: 0.01)
+                if pb.changeCount != baseline {
+                    Thread.sleep(forTimeInterval: 0.01)
+                    copied = pb.string(forType: .string)
+                    break
+                }
+            }
+            if self.verboseLogging {
+                kbLog.notice("clip-copy: \(copied == nil ? "TIMEOUT (nothing copied)" : "got \(copied!.count) chars", privacy: .public) changeCount \(baseline)→\(pb.changeCount)")
+            }
+            guard let text = copied, !text.isEmpty else {
+                DispatchQueue.main.async { self.restorePasteboard(snapshot) }   // nothing was selected
+                return
+            }
+            let mapping = self.selectionMapping(for: text)
+            let converted = mapping.convert(text)
+            DispatchQueue.main.sync {
+                pb.clearContents()
+                pb.setString(converted, forType: .string)
+            }
+            self.postKey(code: kVK_V, isDown: true,  flags: .maskCommand)
+            self.postKey(code: kVK_V, isDown: false, flags: .maskCommand)
+            Thread.sleep(forTimeInterval: 0.05)
+            if self.verboseLogging { kbLog.notice("clip-paste: pasted \(converted.count) chars") }
+            DispatchQueue.main.sync {
+                InputSourceManager.shared.switchTo(locale: mapping.toLocale)
+            }
+            // Electron reads the pasteboard late; restoring too early pastes the
+            // user's OLD clipboard instead of the converted text.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                self.restorePasteboard(snapshot)
+            }
+        }
+    }
+
     private func relayoutSelection(_ text: String) {
-        let hasCyrillic = text.unicodeScalars.contains { $0.value >= 0x0400 && $0.value <= 0x04FF }
-        let mapping: LayoutMapping = hasCyrillic
-            ? LayoutMappings.russianToQwerty
-            : LayoutMappings.qwertyToRussian
+        let mapping = selectionMapping(for: text)
         let converted = mapping.convert(text)
         if SelectionService.replaceSelection(with: converted) {
             InputSourceManager.shared.switchTo(locale: mapping.toLocale)
             wordBuffer.removeAll()
             wordKeycodes.removeAll()
-            lastSwitch = nil
+            lastSwitch = nil; lastWord = nil
+            // Chromium/Electron report success but ignore the AX write. If the
+            // same text is still selected a moment later, redo it via clipboard.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                guard let self = self, self.switchesInFlight == 0 else { return }
+                if case .text(let now) = SelectionService.probe(), now == text {
+                    if self.verboseLogging { kbLog.notice("AX replace ignored — clipboard fallback") }
+                    self.convertSelectionViaClipboard(knownText: text)
+                }
+            }
+        } else {
+            // AX read the selection but refused the write (browsers, some
+            // Electron views) — replace it via clipboard instead.
+            convertSelectionViaClipboard(knownText: text)
         }
     }
 
