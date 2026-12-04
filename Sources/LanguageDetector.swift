@@ -24,6 +24,13 @@ struct LanguageDetector {
         "imo", "wip", "repo", "func", "impl", "config",
     ]
 
+    /// Common English function words missing from the vendored wordlist
+    /// (`her` swaps to the Russian word `рук`). Treated as already-valid English.
+    private static let englishStopwords: Set<String> = [
+        "her", "hers", "his", "its", "is", "into", "per", "theirs", "yours",
+        "ours", "ain", "lol", "omg", "wtf", "idk",
+    ]
+
     /// Tokens that are valid words in BOTH layouts (`bg` ↔ `ип`). Never
     /// converted in either direction.
     private static let bilingualTokens: Set<String> = ["bg", "ип"]
@@ -92,7 +99,7 @@ struct LanguageDetector {
     /// plurals ("dogs'"), and common abbreviations.
     private static func isLegitimateEnglish(_ lower: String) -> Bool {
         let plain = lower.replacingOccurrences(of: "\u{2019}", with: "'")
-        if englishAbbreviations.contains(plain) { return true }
+        if englishAbbreviations.contains(plain) || englishStopwords.contains(plain) { return true }
         if LanguagePlausibility.shared.contains(plain, locale: "en") { return true }
         guard plain.contains("'") else { return false }
         // Leading apostrophe is the Russian "э" key — don't strip it.
