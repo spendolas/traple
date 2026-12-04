@@ -18,6 +18,7 @@ enum SelectionService {
         guard AXUIElementCopyAttributeValue(
             system, kAXFocusedUIElementAttribute as CFString, &focusedRef
         ) == .success, let raw = focusedRef else { return .unknown }
+        guard CFGetTypeID(raw) == AXUIElementGetTypeID() else { return .unknown }
         let element = raw as! AXUIElement
 
         var rangeRef: CFTypeRef?
@@ -43,6 +44,7 @@ enum SelectionService {
         guard AXUIElementCopyAttributeValue(
             system, kAXFocusedUIElementAttribute as CFString, &focusedRef
         ) == .success, let raw = focusedRef else { return nil }
+        guard CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
         let element = raw as! AXUIElement
 
         var rangeRef: CFTypeRef?
@@ -71,6 +73,7 @@ enum SelectionService {
         guard AXUIElementCopyAttributeValue(
             system, kAXFocusedUIElementAttribute as CFString, &focusedRef
         ) == .success, let raw = focusedRef else { return false }
+        guard CFGetTypeID(raw) == AXUIElementGetTypeID() else { return false }
         let element = raw as! AXUIElement
 
         return AXUIElementSetAttributeValue(

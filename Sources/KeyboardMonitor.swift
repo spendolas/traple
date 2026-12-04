@@ -145,6 +145,7 @@ class KeyboardMonitor {
     // MARK: - Lifecycle
 
     func start() {
+        guard eventTap == nil else { return }
         let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue)
                               | (1 << CGEventType.flagsChanged.rawValue)
                               | (1 << CGEventType.leftMouseDown.rawValue)
@@ -298,6 +299,15 @@ class KeyboardMonitor {
 
         guard type == .keyDown else { return Unmanaged.passRetained(event) }
 
+        // Secure event input (password fields, some password managers): never
+        // buffer, never inject.
+        if IsSecureEventInputEnabled() {
+            wordBuffer.removeAll()
+            wordKeycodes.removeAll()
+            lastSwitch = nil; lastWord = nil
+            return Unmanaged.passRetained(event)
+        }
+
         // Any user keystroke commits the prior switch (no longer undoable)
         // and contaminates any in-flight modifier-tap.
         lastSwitch = nil
@@ -351,7 +361,7 @@ class KeyboardMonitor {
                 let translated = translate(keycodes: wordKeycodes, layout: nil) ?? String(wordBuffer)
                 let mapping = LanguageDetector.detectRequiredMapping(for: translated, terminator: char, currentLocale: currentLocale)
                 if verboseLogging {
-                    kbLog.notice("term: buf='\(String(self.wordBuffer), privacy: .public)' tr='\(translated, privacy: .public)' loc=\(currentLocale, privacy: .public) → \(mapping == nil ? "skip" : "convert", privacy: .public)")
+                    kbLog.notice("term: buf='\(String(self.wordBuffer), privacy: .private)' tr='\(translated, privacy: .private)' loc=\(currentLocale, privacy: .public) → \(mapping == nil ? "skip" : "convert", privacy: .public)")
                 }
                 if let mapping = mapping {
                     let termCode: CGKeyCode? = isSpecialTerminator ? code : nil
@@ -437,7 +447,7 @@ class KeyboardMonitor {
             defer { DispatchQueue.main.async { self.switchesInFlight -= 1 } }
             let t0 = Date()
             if self.verboseLogging {
-                kbLog.notice("inject START orig='\(original, privacy: .public)' conv='\(converted, privacy: .public)' useClip=\(useClipboard, privacy: .public)")
+                kbLog.notice("inject START orig='\(original, privacy: .private)' conv='\(converted, privacy: .private)' useClip=\(useClipboard, privacy: .public)")
             }
 
             // Pre-delay to let the app stabilize after the user's terminator
@@ -458,9 +468,7 @@ class KeyboardMonitor {
             // Insert converted text.
             if useClipboard {
                 DispatchQueue.main.sync {
-                    let pb = NSPasteboard.general
-                    pb.clearContents()
-                    pb.setString(converted + trailing, forType: .string)
+                    self.setTransientPasteboard(converted + trailing)
                 }
                 self.postKey(code: kVK_V, isDown: true,  flags: .maskCommand)
                 self.postKey(code: kVK_V, isDown: false, flags: .maskCommand)
@@ -515,8 +523,27 @@ class KeyboardMonitor {
         }
     }
 
+    /// changeCount right after our last pasteboard write (main thread only).
+    /// Restore is skipped if it moved: the user copied something in between.
+    private var ownPasteboardCount = -1
+
+    /// Put text on the pasteboard flagged concealed + transient so clipboard
+    /// managers (nspasteboard.org convention) don't record what the user typed.
+    /// Main thread only.
+    private func setTransientPasteboard(_ text: String) {
+        let pb = NSPasteboard.general
+        let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+        let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+        pb.declareTypes([.string, concealed, transient], owner: nil)
+        pb.setString(text, forType: .string)
+        pb.setData(Data(), forType: concealed)
+        pb.setData(Data(), forType: transient)
+        ownPasteboardCount = pb.changeCount
+    }
+
     private func restorePasteboard(_ snapshot: [NSPasteboardItem]) {
         let pb = NSPasteboard.general
+        guard pb.changeCount == ownPasteboardCount else { return }
         pb.clearContents()
         if !snapshot.isEmpty {
             pb.writeObjects(snapshot)
@@ -549,9 +576,7 @@ class KeyboardMonitor {
 
             if useClipboard {
                 DispatchQueue.main.sync {
-                    let pb = NSPasteboard.general
-                    pb.clearContents()
-                    pb.setString(restored, forType: .string)
+                    self.setTransientPasteboard(restored)
                 }
                 self.postKey(code: kVK_V, isDown: true,  flags: .maskCommand)
                 self.postKey(code: kVK_V, isDown: false, flags: .maskCommand)
@@ -668,6 +693,7 @@ class KeyboardMonitor {
         let pb = NSPasteboard.general
         pb.clearContents()
         let baseline = pb.changeCount
+        ownPasteboardCount = baseline
         switchesInFlight += 1
         injectionQueue.async { [weak self] in
             guard let self = self else { return }
@@ -699,8 +725,7 @@ class KeyboardMonitor {
             let mapping = self.selectionMapping(for: text)
             let converted = mapping.convert(text)
             DispatchQueue.main.sync {
-                pb.clearContents()
-                pb.setString(converted, forType: .string)
+                self.setTransientPasteboard(converted)
             }
             self.postKey(code: kVK_V, isDown: true,  flags: .maskCommand)
             self.postKey(code: kVK_V, isDown: false, flags: .maskCommand)
