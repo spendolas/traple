@@ -16,7 +16,11 @@ Traple — macOS menu bar app (Swift, no Xcode project, no SPM). Detects words t
 
 Icon (one-time, requires Pillow): `python3 make_icon.py` → `Resources/AppIcon.icns` (optional).
 
-There are no tests, no lint, no CI. It only builds on macOS (Cocoa/Carbon). Detection logic can be sanity-checked off-device by porting it to a script that reads `Resources/*.json`.
+No lint, no CI. It only builds on macOS (Cocoa/Carbon).
+
+Detector check (off-device, no app bundle): `./tests/run.sh` compiles `LanguageDetector` + `LanguagePlausibility` + `LayoutMappings` with `tests/main.swift` and asserts none of the top-1000 common EN/RU words (`tests/common_{en,ru}.txt`) is ever converted.
+
+Wordlists: `Resources/words_{en,ru}.json` = vendored keyswitcher lists unioned with hermitdave/FrequencyWords top-30k via `tools/build_wordlists.py` (usage in its docstring; also regenerates `tests/common_*.txt`). Re-run after changing it and run `tests/run.sh`.
 
 ## Layout of `Sources/`
 
@@ -62,4 +66,4 @@ Resources `Resources/{words_en,words_ru,trigrams_en,trigrams_ru}.json` are vendo
 - Smart convert selection: AX first; if AX can't read it (`probe() == .unknown`, e.g. Electron) and there's no typing state, or AX refuses the write, it falls back to Cmd+C → convert → Cmd+V (clipboard restored). Undoing an auto-switch keeps the word as `lastWord`, so repeated taps toggle.
 - Smart convert right after a printable terminator (space, `.`, …) with no selection re-converts the previous word (`lastWord`, dropped on any further key/click/app or layout change). With an empty buffer and no `lastWord` it does nothing.
 
-See `docs/AUDIT_PLAN.md` for planned security / stability / performance audits.
+Audits: `docs/AUDIT_PLAN.md` (plan) and `docs/audits/{security,stability,performance}.md` (first-pass findings, 2026-12-04; open items listed there).
