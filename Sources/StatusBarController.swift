@@ -264,7 +264,11 @@ class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private func writeLaunchAgentPlist() {
-        guard let execPath = Bundle.main.executablePath else { return }
+        guard let rawPath = Bundle.main.executablePath else { return }
+        let execPath = rawPath
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
         let plist = """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
