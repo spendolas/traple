@@ -41,9 +41,15 @@ rm /tmp/${APP}_arm64 /tmp/${APP}_x86_64
 
 echo "→ Copying resources..."
 cp Resources/Info.plist "$BUNDLE/Contents/Info.plist"
-# Record where this build came from so the app can update itself from source.
-/usr/libexec/PlistBuddy -c "Add :TrapleRepoPath string $REPO" "$BUNDLE/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Add :TrapleBuildCommit string $(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)" "$BUNDLE/Contents/Info.plist"
+# Record which commit this build is, so the app can check GitHub for newer
+# ones. Only a clean build of main counts; anything else is stamped "dev" and
+# does not self-update.
+STAMP=dev
+if [ "$(git -C "$REPO" rev-parse --abbrev-ref HEAD 2>/dev/null)" = "main" ] \
+   && [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+  STAMP="$(git -C "$REPO" rev-parse HEAD)"
+fi
+/usr/libexec/PlistBuddy -c "Add :TrapleBuildCommit string $STAMP" "$BUNDLE/Contents/Info.plist"
 printf 'APPL????' > "$BUNDLE/Contents/PkgInfo"
 
 if [ -f Resources/AppIcon.icns ]; then
