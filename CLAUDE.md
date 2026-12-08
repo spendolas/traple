@@ -14,7 +14,7 @@ Traple — macOS menu bar app (Swift, no Xcode project, no SPM). Detects words t
 
 `build.sh`: clean `build/`, compile `Sources/*.swift` twice (arm64 + x86_64, macOS 12.0 target), `lipo` into a universal binary, copy `Resources/Info.plist`, optional `AppIcon.icns`, and all `Resources/*.json`, codesign with the self-signed `Traple Dev` identity (see README Setup — keeps the Accessibility grant stable), kill the running instance, replace `/Applications/Traple.app`, open it. Full clean rebuild every time. Needs Xcode CLI tools only.
 
-Self-update (`SourceUpdater.swift`): `build.sh` stamps `TrapleRepoPath` and `TrapleBuildCommit` into the built Info.plist. The app fetches `origin/main` there, and if the build commit is an ancestor the menu row "Check for Updates…" becomes a one-click "Restart to Update" that runs `git merge --ff-only` + `./build.sh` (needs branch `main`, clean tree; output goes to `~/Library/Logs/Traple-update.log` because build.sh kills the app mid-run). `INSTALL_DIR=<dir> ./build.sh` installs elsewhere (used for testing the update flow in a scratch clone).
+Self-update (`SourceUpdater.swift`): `build.sh` stamps `TrapleBuildCommit` (HEAD sha if on a clean `main`, otherwise `dev`) into the built Info.plist; no folder path is stored. The app calls the GitHub compare API (`main` vs that commit); if `main` is ahead, the menu row "Check for Updates…" becomes a one-click "Restart to Update" that shallow-clones the repo into a temp dir and runs its `./build.sh` (output to `~/Library/Logs/Traple-update.log` because build.sh kills the app mid-run; the temp clone is removed on exit). `dev` builds and commits not on GitHub don't self-update. `INSTALL_DIR=<dir> ./build.sh` installs elsewhere (used for testing the update flow).
 
 Menu icons: Lucide SVGs in `tools/icons/`, rendered by `swift tools/make_icons.swift` to `Resources/{statusicon,menu_download}.png` (template images; build.sh copies `Resources/*.png`). Status icon falls back to the SF Symbol `keyboard` if the PNG is missing.
 
@@ -35,7 +35,7 @@ Wordlists: `Resources/words_{en,ru}.json` = vendored keyswitcher lists unioned w
 - `LayoutMappings.swift` — `LayoutMapping` char maps (QWERTY↔ЙЦУКЕН, QWERTY↔Spanish ISO).
 - `InputSourceManager.swift` — Carbon TIS switching, layout-source overrides, per-app layout storage.
 - `SelectionService.swift` — AX read/replace of the selected text (used by smart convert).
-- `SourceUpdater.swift` — self-update from source (fetch, compare, ff-merge, rebuild).
+- `SourceUpdater.swift` — self-update from GitHub (compare API, clone, rebuild).
 - `StatusBarController.swift` — menu bar menu, toggles, launch-at-login (`SMAppService` on 13+, LaunchAgent plist on 12).
 
 `TRAPLE_HANDOFF.md` (gitignored, local only) is the older design doc; trust the code over it.

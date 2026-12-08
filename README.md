@@ -30,13 +30,16 @@ cert in your login keychain — see [Setup](#setup) below.
 
 ## Updating
 
-The menu has **Check for Updates…** (and an automatic check, on by default,
-under Advanced). Traple fetches `origin/main` in the repo it was built from;
-if there are new commits it turns the "Check for Updates…" menu row into "Restart to Update" (one click) that runs `git merge --ff-only` and re-runs
-`build.sh`, which signs with that Mac's own certificate and relaunches (log:
-`~/Library/Logs/Traple-update.log`). Requirements: the source folder is on
-`main` with no uncommitted changes, and Xcode CLI tools are installed. Copies
-built from another branch don't self-update.
+The menu has **Check for Updates…** (and an automatic weekly check, on by
+default, under Advanced). Traple asks the GitHub API how `main` compares with
+the commit it was built from. If `main` is ahead, the row turns into
+**Restart to Update**: one click makes a fresh shallow clone of the repo in a
+temp folder, runs `./build.sh` there (signs with that Mac's own certificate)
+and relaunches. Nothing about your folders is stored in the app or sent
+anywhere; the only commit hash it knows is the one it was built from. Log:
+`~/Library/Logs/Traple-update.log`. Needs Xcode CLI tools and the `Traple Dev`
+certificate (`tools/make-cert.sh`). Only clean builds of `main` self-update;
+a build from a branch or with local changes is stamped `dev` and doesn't.
 
 Icons are [Lucide](https://lucide.dev) (ISC license): `keyboard-music` for the
 app icon (`swift tools/make_appicon.swift`) and the status bar (with a slashed variant I drew for the off state) and `download` on
