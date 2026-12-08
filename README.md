@@ -28,6 +28,21 @@ Universal binary (arm64 + x86_64), macOS 12+, no Xcode project, no SPM. Just
 `swiftc Sources/*.swift`. Codesigning expects a self-signed `Traple Dev`
 cert in your login keychain — see [Setup](#setup) below.
 
+## Updating
+
+The menu has **Check for Updates…** (and an automatic check, on by default,
+under Advanced). Traple fetches `origin/main` in the repo it was built from;
+if there are new commits it turns the "Check for Updates…" menu row into "Restart to Update" (one click) that runs `git merge --ff-only` and re-runs
+`build.sh`, which signs with that Mac's own certificate and relaunches (log:
+`~/Library/Logs/Traple-update.log`). Requirements: the source folder is on
+`main` with no uncommitted changes, and Xcode CLI tools are installed. Copies
+built from another branch don't self-update.
+
+Icons are [Lucide](https://lucide.dev) (ISC license): `keyboard-music` for the
+status bar (with a slashed variant I drew for the off state) and `download` on
+the update row. Sources live in `tools/icons/`;
+`swift tools/make_icons.swift` renders them to the template PNGs in `Resources/`.
+
 ## Setup
 
 One-time, to get a stable code-signing identity (so Accessibility permission

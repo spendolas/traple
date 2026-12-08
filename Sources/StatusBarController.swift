@@ -13,6 +13,8 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private var clipboardMenuItem: NSMenuItem!
     private var verboseLogMenuItem: NSMenuItem!
     private var perAppMemoryMenuItem: NSMenuItem!
+    private var updateMenuItem: NSMenuItem!
+    private var autoUpdateMenuItem: NSMenuItem!
 
     private var capturedFrontApp: NSRunningApplication?
 
@@ -24,6 +26,8 @@ class StatusBarController: NSObject, NSMenuDelegate {
         buildMenu()
         statusItem.menu = menu
         updateIcon(enabled: true)
+        SourceUpdater.shared.onChange = { [weak self] in self?.refreshUpdateItem() }
+        refreshUpdateItem()
     }
 
     // Capture front app right before menu opens — once Traple's menu is open,
@@ -83,6 +87,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
         let titleItem = NSMenuItem(title: "Traple", action: nil, keyEquivalent: "")
         titleItem.isEnabled = false
         menu.addItem(titleItem)
+
         menu.addItem(.separator())
 
         enableMenuItem = NSMenuItem(title: "Enabled", action: #selector(toggleEnabled), keyEquivalent: "")
@@ -134,6 +139,13 @@ class StatusBarController: NSObject, NSMenuDelegate {
         verboseLogMenuItem.state = KeyboardMonitor.shared.verboseLogging ? .on : .off
         advanced.addItem(verboseLogMenuItem)
 
+        autoUpdateMenuItem = NSMenuItem(title: "Check for updates automatically",
+                                        action: #selector(toggleAutoUpdate),
+                                        keyEquivalent: "")
+        autoUpdateMenuItem.target = self
+        autoUpdateMenuItem.state = SourceUpdater.shared.autoCheck ? .on : .off
+        advanced.addItem(autoUpdateMenuItem)
+
         advanced.addItem(.separator())
 
         let helpItem = NSMenuItem(title: "Accessibility Permissions…",
@@ -152,9 +164,16 @@ class StatusBarController: NSObject, NSMenuDelegate {
         loginMenuItem.state = isLoginEnabled() ? .on : .off
         menu.addItem(loginMenuItem)
 
+        updateMenuItem = NSMenuItem(title: "Check for Updates…", action: #selector(updateClicked), keyEquivalent: "")
+        updateMenuItem.target = self
+        menu.addItem(updateMenuItem)
+
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        // A custom action (not NSApplication.terminate:) so newer macOS doesn't
+        // add its automatic icon to the standard Quit item.
+        let quitItem = NSMenuItem(title: "Quit", action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
         menu.addItem(quitItem)
     }
 
@@ -170,6 +189,41 @@ class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func toggleAuto() {
         KeyboardMonitor.shared.autoDetect.toggle()
         autoMenuItem.state = KeyboardMonitor.shared.autoDetect ? .on : .off
+    }
+
+    // One row: "Check for Updates…" normally; once an update is waiting it
+    // becomes "Restart to Update" and a click installs.
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
+    }
+
+    @objc private func updateClicked() {
+        if case .available = SourceUpdater.shared.state {
+            SourceUpdater.shared.install()
+        } else {
+            SourceUpdater.shared.check(manual: true)
+        }
+    }
+
+    @objc private func toggleAutoUpdate() {
+        SourceUpdater.shared.autoCheck.toggle()
+        autoUpdateMenuItem.state = SourceUpdater.shared.autoCheck ? .on : .off
+    }
+
+    private func refreshUpdateItem() {
+        guard let item = updateMenuItem else { return }
+        item.toolTip = nil
+        item.image = nil
+        switch SourceUpdater.shared.state {
+        case .checking: item.title = "Checking for Updates…"; item.isEnabled = false
+        case .updating: item.title = "Updating…"; item.isEnabled = false
+        case .available(_, let subjects, _):
+            item.title = "Restart to Update"
+            item.isEnabled = true
+            item.image = StatusBarController.templateImage("menu_download", points: 14)
+            item.toolTip = subjects.joined(separator: "\n")
+        default: item.title = "Check for Updates…"; item.isEnabled = true
+        }
     }
 
     @objc private func toggleClipboard() {
@@ -216,6 +270,15 @@ class StatusBarController: NSObject, NSMenuDelegate {
 
     // MARK: - Icon
 
+    /// Lucide icons rendered by tools/make_icons.swift, bundled as template PNGs.
+    private static func templateImage(_ name: String, points: CGFloat) -> NSImage? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png"),
+              let img = NSImage(contentsOf: url) else { return nil }
+        img.size = NSSize(width: points, height: points)
+        img.isTemplate = true
+        return img
+    }
+
     func updateStatus(enabled: Bool) {
         updateIcon(enabled: enabled)
         enableMenuItem?.state = enabled ? .on : .off
@@ -223,11 +286,12 @@ class StatusBarController: NSObject, NSMenuDelegate {
 
     private func updateIcon(enabled: Bool) {
         if let button = statusItem.button {
-            if let img = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "Traple") {
+            if let img = StatusBarController.templateImage(enabled ? "statusicon" : "statusicon_off", points: 18)
+                ?? NSImage(systemSymbolName: "keyboard", accessibilityDescription: "Traple") {
                 img.isTemplate = true
                 button.image = img
                 button.title = ""
-                button.alphaValue = enabled ? 1.0 : 0.4
+                button.alphaValue = enabled ? 1.0 : 0.6
             } else {
                 button.title = enabled ? "⌨" : "⌨̶"
             }

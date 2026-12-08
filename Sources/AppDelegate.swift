@@ -12,6 +12,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             _ = LanguagePlausibility.shared
         }
         checkAccessibilityPermissions()
+        SourceUpdater.shared.start()
     }
 
     private func checkAccessibilityPermissions() {
