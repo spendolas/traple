@@ -1,6 +1,6 @@
 // Renders tools/icons/*.svg (Lucide, ISC) to template PNGs in Resources/.
 // Usage: swift tools/make_icons.swift
-// statusicon.png = keyboard-music @ 18pt x3; menu_download.png = download @ 14pt x3.
+// statusicon.png = keyboard-music, statusicon_off.png = same with a slash, @ 18pt x3; menu_download.png = download @ 14pt x3.
 import Cocoa
 
 func render(_ svgPath: String, points: CGFloat, to out: String) {
@@ -22,4 +22,5 @@ func render(_ svgPath: String, points: CGFloat, to out: String) {
 }
 
 render("tools/icons/keyboard-music.svg", points: 18, to: "Resources/statusicon.png")
+render("tools/icons/keyboard-music-off.svg", points: 18, to: "Resources/statusicon_off.png")
 render("tools/icons/download.svg", points: 14, to: "Resources/menu_download.png")

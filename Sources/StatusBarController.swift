@@ -279,12 +279,12 @@ class StatusBarController: NSObject, NSMenuDelegate {
 
     private func updateIcon(enabled: Bool) {
         if let button = statusItem.button {
-            if let img = StatusBarController.templateImage("statusicon", points: 18)
+            if let img = StatusBarController.templateImage(enabled ? "statusicon" : "statusicon_off", points: 18)
                 ?? NSImage(systemSymbolName: "keyboard", accessibilityDescription: "Traple") {
                 img.isTemplate = true
                 button.image = img
                 button.title = ""
-                button.alphaValue = enabled ? 1.0 : 0.4
+                button.alphaValue = enabled ? 1.0 : 0.6
             } else {
                 button.title = enabled ? "⌨" : "⌨̶"
             }

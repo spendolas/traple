@@ -39,7 +39,8 @@ if there are new commits it turns the "Check for Updates…" menu row into "Rest
 built from another branch don't self-update.
 
 Icons are [Lucide](https://lucide.dev) (ISC license): `keyboard-music` for the
-status bar and `download` on the update row. Sources live in `tools/icons/`;
+status bar (with a slashed variant I drew for the off state) and `download` on
+the update row. Sources live in `tools/icons/`;
 `swift tools/make_icons.swift` renders them to the template PNGs in `Resources/`.
 
 ## Setup
