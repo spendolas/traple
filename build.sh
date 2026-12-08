@@ -40,8 +40,8 @@ if [ -f Resources/AppIcon.icns ]; then
   cp Resources/AppIcon.icns "$RES/AppIcon.icns"
 fi
 
-for json in Resources/*.json; do
-  [ -f "$json" ] && cp "$json" "$RES/"
+for f in Resources/*.json Resources/*.png; do
+  [ -f "$f" ] && cp "$f" "$RES/"
 done
 
 echo "→ Signing with Traple Dev..."

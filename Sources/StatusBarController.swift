@@ -206,12 +206,14 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private func refreshUpdateItem() {
         guard let item = updateMenuItem else { return }
         item.toolTip = nil
+        item.image = nil
         switch SourceUpdater.shared.state {
         case .checking: item.title = "Checking for Updates…"; item.isEnabled = false
         case .updating: item.title = "Updating…"; item.isEnabled = false
         case .available(_, let subjects, _):
             item.title = "Restart to Update"
             item.isEnabled = true
+            item.image = StatusBarController.templateImage("menu_download", points: 14)
             item.toolTip = subjects.joined(separator: "\n")
         default: item.title = "Check for Updates…"; item.isEnabled = true
         }
@@ -261,6 +263,15 @@ class StatusBarController: NSObject, NSMenuDelegate {
 
     // MARK: - Icon
 
+    /// Lucide icons rendered by tools/make_icons.swift, bundled as template PNGs.
+    private static func templateImage(_ name: String, points: CGFloat) -> NSImage? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png"),
+              let img = NSImage(contentsOf: url) else { return nil }
+        img.size = NSSize(width: points, height: points)
+        img.isTemplate = true
+        return img
+    }
+
     func updateStatus(enabled: Bool) {
         updateIcon(enabled: enabled)
         enableMenuItem?.state = enabled ? .on : .off
@@ -268,7 +279,8 @@ class StatusBarController: NSObject, NSMenuDelegate {
 
     private func updateIcon(enabled: Bool) {
         if let button = statusItem.button {
-            if let img = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "Traple") {
+            if let img = StatusBarController.templateImage("statusicon", points: 18)
+                ?? NSImage(systemSymbolName: "keyboard", accessibilityDescription: "Traple") {
                 img.isTemplate = true
                 button.image = img
                 button.title = ""

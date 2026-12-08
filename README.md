@@ -38,6 +38,10 @@ if there are new commits it turns the "Check for Updates…" menu row into "Rest
 `main` with no uncommitted changes, and Xcode CLI tools are installed. Copies
 built from another branch don't self-update.
 
+Icons are [Lucide](https://lucide.dev) (ISC license): `keyboard-music` for the
+status bar and `download` on the update row. Sources live in `tools/icons/`;
+`swift tools/make_icons.swift` renders them to the template PNGs in `Resources/`.
+
 ## Setup
 
 One-time, to get a stable code-signing identity (so Accessibility permission

@@ -16,6 +16,8 @@ Traple — macOS menu bar app (Swift, no Xcode project, no SPM). Detects words t
 
 Self-update (`SourceUpdater.swift`): `build.sh` stamps `TrapleRepoPath` and `TrapleBuildCommit` into the built Info.plist. The app fetches `origin/main` there, and if the build commit is an ancestor the menu row "Check for Updates…" becomes a one-click "Restart to Update" that runs `git merge --ff-only` + `./build.sh` (needs branch `main`, clean tree; output goes to `~/Library/Logs/Traple-update.log` because build.sh kills the app mid-run). `INSTALL_DIR=<dir> ./build.sh` installs elsewhere (used for testing the update flow in a scratch clone).
 
+Menu icons: Lucide SVGs in `tools/icons/`, rendered by `swift tools/make_icons.swift` to `Resources/{statusicon,menu_download}.png` (template images; build.sh copies `Resources/*.png`). Status icon falls back to the SF Symbol `keyboard` if the PNG is missing.
+
 Icon (one-time, requires Pillow): `python3 make_icon.py` → `Resources/AppIcon.icns` (optional).
 
 No lint, no CI. It only builds on macOS (Cocoa/Carbon).
