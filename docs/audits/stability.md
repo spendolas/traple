@@ -2,7 +2,7 @@
 
 | # | Sev | Finding | Status |
 |---|-----|---------|--------|
-| T1 | Med | User keystrokes arriving during an injection (~50 ms + 20 ms/char, longer in slow apps) interleave with backspaces/paste and corrupt text. Only smart-convert taps are guarded by `switchesInFlight`. | Open — would need holding/re-queuing real keys while `switchesInFlight > 0` |
+| T1 | Med | User keystrokes arriving during an injection (~50 ms + 20 ms/char, longer in slow apps) interleave with backspaces/paste and corrupt text. Only smart-convert taps are guarded by `switchesInFlight`. | Fixed — real keyDowns are held while `switchesInFlight > 0` and replayed in order after the injection. Reproduced in Slack (typing `ghbdtn 123` at ~100 ms/key gave `gпривет 23`), clean after the fix (`привет 123`). |
 | T2 | Med | Auto-switch restores the clipboard after 0.3 s; a slow app (Electron, see the 1.2 s used elsewhere) could paste the user's *old* clipboard. | Open — needs testing in Slack/VS Code before changing the delay |
 | T3 | Low | `start()` was not idempotent (double observers/taps if called twice). | Fixed |
 | T4 | Low | Accessibility revoked at runtime: tap dies silently, menu still shows enabled. | Open — poll `AXIsProcessTrusted()`, update icon |

@@ -23,6 +23,8 @@ private let kVK_C:         CGKeyCode = 0x08
 
 // Marker stamped on events we inject so we can skip re-processing them.
 private let kInjectionMarker: Int64 = 0x4C53574954434852
+/// Stamps real keys re-delivered after an injection (see `finishInjection`).
+private let kReplayMarker: Int64 = 0x4C53574954434853
 
 class KeyboardMonitor {
     static let shared = KeyboardMonitor()
@@ -135,6 +137,12 @@ class KeyboardMonitor {
         var contaminated: Bool
     }
     private var modifierTracking: ModifierTracking?
+    /// Real keyDowns swallowed while an injection was running; replayed in order after.
+    private var heldEvents: [CGEvent] = []
+    /// True from the end of an injection until its held keys have been re-posted.
+    private var replayPending = false
+    private static let maxHeldEvents = 64
+
     /// Number of injections (switch/undo) still running on `injectionQueue`.
     /// Main-thread only. While > 0, smart-convert taps are ignored so a
     /// double-tap can't interleave a second backspace/retype run.
@@ -299,6 +307,16 @@ class KeyboardMonitor {
 
         guard type == .keyDown else { return Unmanaged.passRetained(event) }
 
+        // An injection is rewriting the document (backspaces + paste): a real
+        // key arriving now would interleave with it and be eaten by a
+        // backspace. Hold it and replay once the injection has finished.
+        let isReplay = event.getIntegerValueField(.eventSourceUserData) == kReplayMarker
+        if switchesInFlight > 0 || (replayPending && !isReplay),
+           heldEvents.count < Self.maxHeldEvents, let copy = event.copy() {
+            heldEvents.append(copy)
+            return nil
+        }
+
         // Secure event input (password fields, some password managers): never
         // buffer, never inject.
         if IsSecureEventInputEnabled() {
@@ -444,7 +462,7 @@ class KeyboardMonitor {
         switchesInFlight += 1
         injectionQueue.async { [weak self] in
             guard let self = self else { return }
-            defer { DispatchQueue.main.async { self.switchesInFlight -= 1 } }
+            defer { DispatchQueue.main.async { self.finishInjection() } }
             let t0 = Date()
             if self.verboseLogging {
                 kbLog.notice("inject START orig='\(original, privacy: .private)' conv='\(converted, privacy: .private)' useClip=\(useClipboard, privacy: .public)")
@@ -510,6 +528,34 @@ class KeyboardMonitor {
         }
     }
 
+    /// Main thread, at the end of every injection: drop the in-flight count and,
+    /// once the last injection is done, re-deliver keys held meanwhile.
+    private func finishInjection() {
+        switchesInFlight -= 1
+        guard switchesInFlight == 0, !heldEvents.isEmpty else { return }
+        // Let the app finish consuming the injected paste/terminator first.
+        // New real keys keep queueing behind the held ones meanwhile.
+        replayPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self = self else { return }
+            self.replayPending = false
+            guard self.switchesInFlight == 0 else { return }  // next injection's finish will replay
+            let events = self.heldEvents
+            self.heldEvents.removeAll()
+            for down in events {
+                // Not injection-stamped: they flow through the tap like typed keys,
+                // so the word buffer sees them. If one starts a new injection the
+                // rest are held again, in order.
+                down.setIntegerValueField(.eventSourceUserData, value: kReplayMarker)
+                down.post(tap: .cghidEventTap)
+                if let up = down.copy() {
+                    up.type = .keyUp
+                    up.post(tap: .cghidEventTap)
+                }
+            }
+        }
+    }
+
     private func snapshotPasteboard() -> [NSPasteboardItem] {
         let pb = NSPasteboard.general
         return (pb.pasteboardItems ?? []).map { item in
@@ -564,7 +610,7 @@ class KeyboardMonitor {
         switchesInFlight += 1
         injectionQueue.async { [weak self] in
             guard let self = self else { return }
-            defer { DispatchQueue.main.async { self.switchesInFlight -= 1 } }
+            defer { DispatchQueue.main.async { self.finishInjection() } }
 
             Thread.sleep(forTimeInterval: 0.05)
             for _ in 0..<deleteCount {
@@ -697,7 +743,7 @@ class KeyboardMonitor {
         switchesInFlight += 1
         injectionQueue.async { [weak self] in
             guard let self = self else { return }
-            defer { DispatchQueue.main.async { self.switchesInFlight -= 1 } }
+            defer { DispatchQueue.main.async { self.finishInjection() } }
 
             Thread.sleep(forTimeInterval: 0.03)
             // AX already gave us the text: skip Cmd+C (Electron apps ignore the
