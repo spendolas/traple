@@ -14,7 +14,7 @@ Traple — macOS menu bar app (Swift, no Xcode project, no SPM). Detects words t
 
 `build.sh`: clean `build/`, compile `Sources/*.swift` twice (arm64 + x86_64, macOS 12.0 target), `lipo` into a universal binary, copy `Resources/Info.plist`, optional `AppIcon.icns`, and all `Resources/*.json`, codesign with the self-signed `Traple Dev` identity (see README Setup — keeps the Accessibility grant stable), kill the running instance, replace `/Applications/Traple.app`, open it. Full clean rebuild every time. Needs Xcode CLI tools only.
 
-Self-update (`SourceUpdater.swift`): `build.sh` stamps `TrapleRepoPath` and `TrapleBuildCommit` into the built Info.plist. The app fetches `origin/main` there, and if the build commit is an ancestor the menu shows a one-click "Update Available — Restart to Install" row that runs `git merge --ff-only` + `./build.sh` (needs branch `main`, clean tree; output goes to `~/Library/Logs/Traple-update.log` because build.sh kills the app mid-run). `INSTALL_DIR=<dir> ./build.sh` installs elsewhere (used for testing the update flow in a scratch clone).
+Self-update (`SourceUpdater.swift`): `build.sh` stamps `TrapleRepoPath` and `TrapleBuildCommit` into the built Info.plist. The app fetches `origin/main` there, and if the build commit is an ancestor the menu row "Check for Updates…" becomes a one-click "Update Available — Restart to Install" that runs `git merge --ff-only` + `./build.sh` (needs branch `main`, clean tree; output goes to `~/Library/Logs/Traple-update.log` because build.sh kills the app mid-run). `INSTALL_DIR=<dir> ./build.sh` installs elsewhere (used for testing the update flow in a scratch clone).
 
 Icon (one-time, requires Pillow): `python3 make_icon.py` → `Resources/AppIcon.icns` (optional).
 
