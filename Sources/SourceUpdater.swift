@@ -109,11 +109,24 @@ final class SourceUpdater {
         guard remote.status == 0 else { return .failed("origin/main not found") }
         let sha = remote.out.trimmingCharacters(in: .whitespacesAndNewlines)
         if sha == built { return .upToDate }
-        // Build commit must be an ancestor of origin/main; otherwise it's a dev
-        // build from a branch (or the commit is gone) and we don't touch it.
+        // Normal case: the build commit is an ancestor of origin/main.
         let anc = git(["merge-base", "--is-ancestor", built, sha], in: repo)
-        guard anc.status == 0 else {
-            return .unsupported("This build isn't from the main branch history, so it won't self-update.")
+        if anc.status != 0 {
+            let short = String(built.prefix(7))
+            let known = git(["cat-file", "-e", "\(built)^{commit}"], in: repo).status == 0
+            let branch = git(["rev-parse", "--abbrev-ref", "HEAD"], in: repo)
+                .out.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !known {
+                return .unsupported("This build was made from commit \(short), which isn't in the source folder's history (the folder may be out of sync). Run `git fetch` there, or rebuild with ./build.sh.")
+            }
+            if branch == "main" {
+                // Built from another branch earlier, folder is on main now:
+                // a rebuild from main is a sensible update.
+                return .available(count: 0,
+                                  subjects: ["Rebuild from main (this build came from another branch)"],
+                                  sha: sha)
+            }
+            return .unsupported("This build was made from commit \(short), which isn't on main, and the source folder is on branch '\(branch)'. In that folder run `git checkout main && git pull`, then ./build.sh.")
         }
         let count = Int(git(["rev-list", "--count", "\(built)..\(sha)"], in: repo)
             .out.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
