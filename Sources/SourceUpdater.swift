@@ -137,7 +137,7 @@ final class SourceUpdater {
         if a.runModal() == .alertFirstButtonReturn { install() }
     }
 
-    private func install() {
+    func install() {
         guard let repo = repoPath else { return }
         state = .updating
         queue.async { [weak self] in

@@ -14,6 +14,8 @@ Traple — macOS menu bar app (Swift, no Xcode project, no SPM). Detects words t
 
 `build.sh`: clean `build/`, compile `Sources/*.swift` twice (arm64 + x86_64, macOS 12.0 target), `lipo` into a universal binary, copy `Resources/Info.plist`, optional `AppIcon.icns`, and all `Resources/*.json`, codesign with the self-signed `Traple Dev` identity (see README Setup — keeps the Accessibility grant stable), kill the running instance, replace `/Applications/Traple.app`, open it. Full clean rebuild every time. Needs Xcode CLI tools only.
 
+Self-update (`SourceUpdater.swift`): `build.sh` stamps `TrapleRepoPath` and `TrapleBuildCommit` into the built Info.plist. The app fetches `origin/main` there, and if the build commit is an ancestor it offers `git merge --ff-only` + `./build.sh` (needs branch `main`, clean tree; output goes to `~/Library/Logs/Traple-update.log` because build.sh kills the app mid-run). `INSTALL_DIR=<dir> ./build.sh` installs elsewhere (used for testing the update flow in a scratch clone).
+
 Icon (one-time, requires Pillow): `python3 make_icon.py` → `Resources/AppIcon.icns` (optional).
 
 No lint, no CI. It only builds on macOS (Cocoa/Carbon).
@@ -31,6 +33,7 @@ Wordlists: `Resources/words_{en,ru}.json` = vendored keyswitcher lists unioned w
 - `LayoutMappings.swift` — `LayoutMapping` char maps (QWERTY↔ЙЦУКЕН, QWERTY↔Spanish ISO).
 - `InputSourceManager.swift` — Carbon TIS switching, layout-source overrides, per-app layout storage.
 - `SelectionService.swift` — AX read/replace of the selected text (used by smart convert).
+- `SourceUpdater.swift` — self-update from source (fetch, compare, ff-merge, rebuild).
 - `StatusBarController.swift` — menu bar menu, toggles, launch-at-login (`SMAppService` on 13+, LaunchAgent plist on 12).
 
 `TRAPLE_HANDOFF.md` (gitignored, local only) is the older design doc; trust the code over it.
