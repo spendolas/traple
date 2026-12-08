@@ -170,7 +170,10 @@ class StatusBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        // A custom action (not NSApplication.terminate:) so newer macOS doesn't
+        // add its automatic icon to the standard Quit item.
+        let quitItem = NSMenuItem(title: "Quit", action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
         menu.addItem(quitItem)
     }
 
@@ -190,6 +193,10 @@ class StatusBarController: NSObject, NSMenuDelegate {
 
     // One row: "Check for Updates…" normally; once an update is waiting it
     // becomes "Restart to Update" and a click installs.
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
+    }
+
     @objc private func updateClicked() {
         if case .available = SourceUpdater.shared.state {
             SourceUpdater.shared.install()
