@@ -64,7 +64,9 @@ echo "→ Signing with Traple Dev..."
 codesign --force --deep --sign "Traple Dev" "$BUNDLE"
 
 echo "→ Killing running instance..."
-pkill -f "$INSTALL_DIR/$APP.app/Contents/MacOS/$APP" || true
+# -a: also match ancestors. When the app updates itself, this script is its
+# child, and pkill skips ancestors by default, which left the old app running.
+pkill -a -f "$INSTALL_DIR/$APP.app/Contents/MacOS/$APP" || true
 
 echo "→ Installing..."
 mkdir -p "$INSTALL_DIR"
