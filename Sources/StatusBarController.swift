@@ -205,7 +205,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
         switch SourceUpdater.shared.state {
         case .checking: item.title = "Checking for Updates…"; item.isEnabled = false
         case .updating: item.title = "Updating…"; item.isEnabled = false
-        case .available(let n, _, _): item.title = "Update Available (\(n))…"; item.isEnabled = true
+        case .available: item.title = "Update Available…"; item.isEnabled = true
         default: item.title = "Check for Updates…"; item.isEnabled = true
         }
     }
