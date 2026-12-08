@@ -54,7 +54,7 @@ final class SourceUpdater {
 
     // MARK: - Scheduling
 
-    /// First check shortly after launch, then every 6 hours.
+    /// First check shortly after launch, then weekly.
     func start() {
         guard autoCheck else { return }
         startTimer()
@@ -65,7 +65,7 @@ final class SourceUpdater {
 
     private func startTimer() {
         guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 7 * 24 * 3600, repeats: true) { [weak self] _ in
             self?.check(manual: false)
         }
     }
