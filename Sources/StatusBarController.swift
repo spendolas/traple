@@ -189,7 +189,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     // One row: "Check for Updates…" normally; once an update is waiting it
-    // becomes "Update Available — Restart to Install" and a click installs.
+    // becomes "Restart to Update" and a click installs.
     @objc private func updateClicked() {
         if case .available = SourceUpdater.shared.state {
             SourceUpdater.shared.install()
@@ -210,7 +210,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
         case .checking: item.title = "Checking for Updates…"; item.isEnabled = false
         case .updating: item.title = "Updating…"; item.isEnabled = false
         case .available(_, let subjects, _):
-            item.title = "Update Available — Restart to Install"
+            item.title = "Restart to Update"
             item.isEnabled = true
             item.toolTip = subjects.joined(separator: "\n")
         default: item.title = "Check for Updates…"; item.isEnabled = true
