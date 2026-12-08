@@ -2,6 +2,16 @@
 set -e
 
 APP="Traple"
+
+# Fail early (before compiling) if the signing identity is missing.
+if ! security find-identity -v -p codesigning | grep -q '"Traple Dev"'; then
+  echo "✗ No valid \"Traple Dev\" code-signing identity in your keychain." >&2
+  echo "  Certificates don't sync between Macs. Create it once on this Mac with:" >&2
+  echo "    tools/make-cert.sh" >&2
+  echo "  (details: README, Setup). Then re-run ./build.sh." >&2
+  exit 1
+fi
+
 BUNDLE="build/$APP.app"
 MACOS="$BUNDLE/Contents/MacOS"
 RES="$BUNDLE/Contents/Resources"

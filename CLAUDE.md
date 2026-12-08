@@ -18,7 +18,7 @@ Self-update (`SourceUpdater.swift`): `build.sh` stamps `TrapleRepoPath` and `Tra
 
 Menu icons: Lucide SVGs in `tools/icons/`, rendered by `swift tools/make_icons.swift` to `Resources/{statusicon,menu_download}.png` (template images; build.sh copies `Resources/*.png`). Status icon falls back to the SF Symbol `keyboard` if the PNG is missing.
 
-Icon (one-time, requires Pillow): `python3 make_icon.py` → `Resources/AppIcon.icns` (optional).
+App icon: `swift tools/make_appicon.swift` → `Resources/AppIcon.icns` (Lucide keyboard-music, black on white, from `tools/icons/`; build.sh copies it, Info.plist already points at `AppIcon`).
 
 No lint, no CI. It only builds on macOS (Cocoa/Carbon).
 
