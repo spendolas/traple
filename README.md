@@ -45,8 +45,17 @@ the update row. Sources live in `tools/icons/`;
 
 ## Setup
 
-One-time, to get a stable code-signing identity (so Accessibility permission
-isn't revoked on every rebuild):
+One-time **per Mac**, to get a stable code-signing identity (so Accessibility
+permission isn't revoked on every rebuild). Certificates don't sync between
+Macs, not even through Dropbox. The quick way:
+
+```bash
+tools/make-cert.sh
+```
+
+It creates the self-signed `Traple Dev` certificate in your login keychain and
+trusts it for code signing (macOS asks for your password). After the first
+build, grant Accessibility to Traple once on that Mac. The same thing by hand:
 
 1. Open **Keychain Access → Certificate Assistant → Create a Certificate…**
 2. Name: `Traple Dev`
