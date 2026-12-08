@@ -94,7 +94,7 @@ final class SourceUpdater {
             DispatchQueue.main.async {
                 self.state = result
                 if manual {
-                    if case .available = result { self.promptInstall() } else { self.alert("Updates", result) }
+                    if case .available = result { /* menu now shows the install row */ } else { self.alert("Updates", result) }
                 }
             }
         }
@@ -124,18 +124,6 @@ final class SourceUpdater {
     }
 
     // MARK: - Install
-
-    func promptInstall() {
-        guard case let .available(count, subjects, sha) = state else { return }
-        let a = NSAlert()
-        a.messageText = "Update Traple?"
-        let list = subjects.map { "• \($0)" }.joined(separator: "\n")
-        a.informativeText = "\(count) new change\(count == 1 ? "" : "s") on main (\(sha.prefix(7))):\n\n\(list)\n\nTraple will pull, rebuild and restart. This takes about a minute."
-        a.addButton(withTitle: "Update and Restart")
-        a.addButton(withTitle: "Later")
-        NSApp.activate(ignoringOtherApps: true)
-        if a.runModal() == .alertFirstButtonReturn { install() }
-    }
 
     func install() {
         guard let repo = repoPath else { return }

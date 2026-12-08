@@ -32,7 +32,7 @@ cert in your login keychain — see [Setup](#setup) below.
 
 The menu has **Check for Updates…** (and an automatic check, on by default,
 under Advanced). Traple fetches `origin/main` in the repo it was built from;
-if there are new commits it offers to `git merge --ff-only` and re-run
+if there are new commits it shows an "Update Available — Restart to Install" row at the top of the menu (one click) that runs `git merge --ff-only` and re-runs
 `build.sh`, which signs with that Mac's own certificate and relaunches (log:
 `~/Library/Logs/Traple-update.log`). Requirements: the source folder is on
 `main` with no uncommitted changes, and Xcode CLI tools are installed. Copies

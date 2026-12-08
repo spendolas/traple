@@ -14,6 +14,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private var verboseLogMenuItem: NSMenuItem!
     private var perAppMemoryMenuItem: NSMenuItem!
     private var updateMenuItem: NSMenuItem!
+    private var updateReadyMenuItem: NSMenuItem!
     private var autoUpdateMenuItem: NSMenuItem!
 
     private var capturedFrontApp: NSRunningApplication?
@@ -87,6 +88,15 @@ class StatusBarController: NSObject, NSMenuDelegate {
         let titleItem = NSMenuItem(title: "Traple", action: nil, keyEquivalent: "")
         titleItem.isEnabled = false
         menu.addItem(titleItem)
+
+        // Shown only when an update is waiting; one click installs and restarts.
+        updateReadyMenuItem = NSMenuItem(title: "Update Available — Restart to Install",
+                                         action: #selector(installUpdate),
+                                         keyEquivalent: "")
+        updateReadyMenuItem.target = self
+        updateReadyMenuItem.isHidden = true
+        menu.addItem(updateReadyMenuItem)
+
         menu.addItem(.separator())
 
         enableMenuItem = NSMenuItem(title: "Enabled", action: #selector(toggleEnabled), keyEquivalent: "")
@@ -188,11 +198,11 @@ class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func updateClicked() {
-        if case .available = SourceUpdater.shared.state {
-            SourceUpdater.shared.promptInstall()
-        } else {
-            SourceUpdater.shared.check(manual: true)
-        }
+        SourceUpdater.shared.check(manual: true)
+    }
+
+    @objc private func installUpdate() {
+        SourceUpdater.shared.install()
     }
 
     @objc private func toggleAutoUpdate() {
@@ -201,11 +211,15 @@ class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private func refreshUpdateItem() {
-        guard let item = updateMenuItem else { return }
+        guard let item = updateMenuItem, let ready = updateReadyMenuItem else { return }
+        ready.isHidden = true
         switch SourceUpdater.shared.state {
         case .checking: item.title = "Checking for Updates…"; item.isEnabled = false
         case .updating: item.title = "Updating…"; item.isEnabled = false
-        case .available: item.title = "Update Available…"; item.isEnabled = true
+        case .available(_, let subjects, _):
+            item.title = "Check for Updates…"; item.isEnabled = true
+            ready.isHidden = false
+            ready.toolTip = subjects.joined(separator: "\n")
         default: item.title = "Check for Updates…"; item.isEnabled = true
         }
     }
