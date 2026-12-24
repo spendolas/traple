@@ -31,15 +31,34 @@ cert in your login keychain — see [Setup](#setup) below.
 ## Updating
 
 The menu has **Check for Updates…** (and an automatic weekly check, on by
-default, under Advanced). Traple asks the GitHub API how `main` compares with
-the commit it was built from. If `main` is ahead, the row turns into
-**Restart to Update**: one click makes a fresh shallow clone of the repo in a
-temp folder, runs `./build.sh` there (signs with that Mac's own certificate)
+default, under Advanced). Traple looks for the newest `release-N` tag on GitHub
+and compares it with the commit it was built from. If the release is newer, the
+row turns into **Restart to Update**: one click clones the repo into a temp
+folder, checks that the tag is signed with the release key built into the app
+and is exactly the commit that was offered, runs `./build.sh` there (signs with that Mac's own certificate)
 and relaunches. Nothing about your folders is stored in the app or sent
 anywhere; the only commit hash it knows is the one it was built from. Log:
 `~/Library/Logs/Traple-update.log`. Needs Xcode CLI tools and the `Traple Dev`
 certificate (`tools/make-cert.sh`). Only clean builds of `main` self-update;
 a build from a branch or with local changes is stamped `dev` and doesn't.
+
+### Releasing
+
+Merging to `main` ships nothing. An update goes out when you sign it:
+
+```bash
+tools/release.sh
+```
+
+It lists the changes since the last release, asks, then signs and pushes the
+next `release-N` tag. The key is made once with `tools/make-release-key.sh`:
+the private half stays in `~/.ssh/traple_release` on one Mac (back it up), the
+public half is committed as `Resources/release_signers`. Someone who gets into
+the GitHub account can change `main`, but installed copies refuse anything that
+isn't signed with this key. `tests/updater.sh` tests the check.
+
+To replace the key, commit the new `release_signers` and sign that release with
+the old key. If the old key is lost, run `./build.sh` by hand once on each Mac.
 
 Icons are [Lucide](https://lucide.dev) (ISC license): `keyboard-music` for the
 app icon (`swift tools/make_appicon.swift`) and the status bar (with a slashed variant I drew for the off state) and `download` on

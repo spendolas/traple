@@ -60,6 +60,10 @@ for f in Resources/*.json Resources/*.png; do
   [ -f "$f" ] && cp "$f" "$RES/"
 done
 
+# The updater's signature check ships inside the (signed) app.
+cp Resources/release_signers "$RES/"
+cp tools/verified-checkout.sh "$RES/"
+
 echo "→ Signing with Traple Dev..."
 codesign --force --deep --sign "Traple Dev" "$BUNDLE"
 

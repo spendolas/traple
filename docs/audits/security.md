@@ -15,3 +15,4 @@ No network code (no URLSession/sockets), no entitlements, no dependencies, only 
 | S9 | Info | UserDefaults | `perAppLayouts` / blacklist reveal which apps are used. Local only. | Accepted |
 | S10 | Info | Clipboard snapshot | Copies data of every type; lazily-promised data gets forced to materialise, and snapshot is held in memory ≤1.2 s. | Accepted |
 | S11 | Info | Supply chain | Wordlists: vendored keyswitcher (MIT) + hermitdave/FrequencyWords (CC-BY-SA 4.0, attribution needed in README if distributed). | Note |
+| S16 | Med | `SourceUpdater` | Updates built and ran whatever was on `main`; access to the GitHub account meant code on every Mac. | Fixed: only `release-N` tags signed with an offline SSH key, pinned to the offered commit, no downgrades |
