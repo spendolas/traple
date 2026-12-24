@@ -25,9 +25,18 @@ final class LanguagePlausibility {
     func contains(_ word: String, locale: String) -> Bool {
         switch locale {
         case "en": return wordsEn.contains(word)
-        case "ru": return wordsRu.contains(word)
+        case "ru":
+            // The list mostly spells ё as е.
+            return wordsRu.contains(word) || (word.contains("ё")
+                && wordsRu.contains(word.replacingOccurrences(of: "ё", with: "е")))
         default:   return false
         }
+    }
+
+    /// Linear scan (a few ms). Only called when punctuation follows a word that
+    /// already looks mistyped.
+    func hasRussianWord(withPrefix prefix: String) -> Bool {
+        wordsRu.contains { $0.hasPrefix(prefix) }
     }
 
     /// Mean log-probability of " " + word + " " character trigrams under the

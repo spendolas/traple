@@ -25,7 +25,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
         menu.delegate = self
         buildMenu()
         statusItem.menu = menu
-        updateIcon(enabled: true)
+        updateIcon(enabled: KeyboardMonitor.shared.isEnabled)
         SourceUpdater.shared.onChange = { [weak self] in self?.refreshUpdateItem() }
         refreshUpdateItem()
     }
@@ -92,7 +92,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
 
         enableMenuItem = NSMenuItem(title: "Enabled", action: #selector(toggleEnabled), keyEquivalent: "")
         enableMenuItem.target = self
-        enableMenuItem.state = .on
+        enableMenuItem.state = KeyboardMonitor.shared.isEnabled ? .on : .off
         menu.addItem(enableMenuItem)
 
         autoMenuItem = NSMenuItem(title: "Auto-detect language", action: #selector(toggleAuto), keyEquivalent: "")

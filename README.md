@@ -5,7 +5,9 @@ layout (RU↔EN primarily, ES heuristic), deletes them, and retypes them in
 the correct one — the Punto Switcher / Caramba pattern, native, open source,
 small.
 
-- Auto-detect on word terminator (space, comma, period, etc.)
+- Auto-detect when a word ends (space, punctuation). On the English layout the
+  `[ ] ; ' , .` keys may be Russian letters (х ъ ж э б ю), so they only end a
+  word when no Russian word could continue with that letter
 - Left-Option clean-tap = "smart convert": relayouts the current selection,
   undoes the last auto-switch, or manually switches the current word —
   whichever applies
@@ -16,6 +18,8 @@ small.
   unicode-event fallback toggleable
 - Trigram + wordlist detection (no false positives on `myth`, `try`, `gym`,
   `cnhfyyjv` correctly converts to `странном`)
+- Signed with the hardened runtime, so other programs can't load code into
+  Traple and borrow its Accessibility permission
 - Stable signing identity → Accessibility permission survives rebuilds
 
 ## Build
@@ -95,6 +99,8 @@ prompt for Accessibility — grant it once.
   plausibility delta for RU↔EN; curated ñ-word list for Spanish.
 - `Sources/LanguagePlausibility.swift` — lazy-loaded JSON resources,
   log-probability scoring.
+- `Sources/ClipboardKeeper.swift` — borrows the clipboard for paste-based
+  fixes and gives it back, also when fixes overlap.
 - `Sources/InputSourceManager.swift` — TIS source selection, per-locale
   override, last-set-source-ID gating for own-vs-external switch detection.
 - `Sources/SelectionService.swift` — AX read/write of selected text for

@@ -61,7 +61,16 @@ for f in Resources/*.json Resources/*.png; do
 done
 
 echo "→ Signing with Traple Dev..."
-codesign --force --deep --sign "Traple Dev" "$BUNDLE"
+# Hardened runtime: without it another program could load its own code into
+# Traple and use its Accessibility permission to read keystrokes. No
+# entitlements, so nothing is exempted. The signing identity is unchanged, so
+# the Accessibility grant survives.
+codesign --force --deep --options runtime --sign "Traple Dev" "$BUNDLE"
+codesign --verify --strict "$BUNDLE"
+if ! codesign -dv "$BUNDLE" 2>&1 | grep -q 'flags=.*runtime'; then
+  echo "✗ Hardened runtime is missing from the signature." >&2
+  exit 1
+fi
 
 echo "→ Killing running instance..."
 # -a: also match ancestors. When the app updates itself, this script is its

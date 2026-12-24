@@ -11,7 +11,11 @@ No network code (no URLSession/sockets), no entitlements, no dependencies, only 
 | S5 | Low | SelectionService | `as! AXUIElement` traps on unexpected type. | Fixed: type-ID guard |
 | S6 | Low | LaunchAgent plist | Exec path not XML-escaped (macOS 12 path only). | Fixed |
 | S7 | Info | `kInjectionMarker` | Any process can stamp it; effect is only that Traple ignores that event. Another process can also inject keys, but so can any Accessibility app. | Accepted |
-| S8 | Info | Signing | Self-signed `Traple Dev`, no hardened runtime, not notarized. Fine for personal use; needed for distribution. | Open |
+| S8 | Info | Signing | Self-signed `Traple Dev`, no hardened runtime, not notarized. Without the runtime, local malware could inject code and use the Accessibility grant. | Fixed: `--options runtime`, no entitlements. Not notarized (only needed for distribution) |
 | S9 | Info | UserDefaults | `perAppLayouts` / blacklist reveal which apps are used. Local only. | Accepted |
 | S10 | Info | Clipboard snapshot | Copies data of every type; lazily-promised data gets forced to materialise, and snapshot is held in memory ≤1.2 s. | Accepted |
+| S12 | Med | `handle()` | Every event was returned with `passRetained`, leaking it: typed keys stayed in memory until quit. | Fixed: `passUnretained` |
+| S13 | Low | Left Option tap | Skipped the secure-input check that typing gets. | Fixed: checked first, plus password fields detected via AX |
+| S14 | Low | Clipboard | Converted words could sync to other devices through Universal Clipboard. | Fixed: `currentHostOnly` |
+| S15 | Low | Default blacklist | Apple Passwords, KeePassXC, Warp, Ghostty missing. | Fixed, merged once into saved lists |
 | S11 | Info | Supply chain | Wordlists: vendored keyswitcher (MIT) + hermitdave/FrequencyWords (CC-BY-SA 4.0, attribution needed in README if distributed). | Note |
