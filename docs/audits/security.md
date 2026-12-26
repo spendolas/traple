@@ -19,3 +19,4 @@ No network code (no URLSession/sockets), no entitlements, no dependencies, only 
 | S14 | Low | Clipboard | Converted words could sync to other devices through Universal Clipboard. | Fixed: `currentHostOnly` |
 | S15 | Low | Default blacklist | Apple Passwords, KeePassXC, Warp, Ghostty missing. | Fixed, merged once into saved lists |
 | S11 | Info | Supply chain | Wordlists: vendored keyswitcher (MIT) + hermitdave/FrequencyWords (CC-BY-SA 4.0, attribution needed in README if distributed). | Note |
+| S16 | Med | `SourceUpdater` | Updates built and ran whatever was on `main`; access to the GitHub account meant code on every Mac. | Fixed: only `release-N` tags signed with an offline SSH key, pinned to the offered commit, no downgrades |
