@@ -1,2 +1,2 @@
-# Public key that signs Traple releases. Empty until tools/make-release-key.sh
-# has run; the app refuses to update without it.
+# Public key that signs Traple releases (tools/make-release-key.sh).
+traple-release namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINtiiJ6lkr6UOj3DA7G7oxT2jmMwMR0u21CxSeaNg8lN
