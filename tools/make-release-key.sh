@@ -13,6 +13,16 @@ KEY="${TRAPLE_RELEASE_KEY:-$HOME/.ssh/traple_release}"
 if [ ! -f "$KEY" ]; then
   mkdir -p "$(dirname "$KEY")"; chmod 700 "$(dirname "$KEY")"
   ssh-keygen -t ed25519 -C traple-release -f "$KEY"
+  # An empty passphrase opens the key: throw it away instead of trusting it.
+  if ssh-keygen -y -P '' -f "$KEY" >/dev/null 2>&1; then
+    rm -f "$KEY" "$KEY.pub"
+    echo "✗ The passphrase was empty, so no key was kept. Run this again." >&2
+    exit 1
+  fi
+  echo "Copy the passphrase from where you saved it and enter it once more, to check it."
+  until ssh-keygen -y -f "$KEY" >/dev/null; do
+    echo "That did not open the key. Try again, or press Ctrl-C and delete $KEY to start over." >&2
+  done
 fi
 {
   echo "# Public key that signs Traple releases (tools/make-release-key.sh)."
