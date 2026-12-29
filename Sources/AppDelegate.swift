@@ -26,7 +26,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 if AXIsProcessTrusted() {
                     timer.invalidate()
                     KeyboardMonitor.shared.start()
-                    self?.statusBarController?.updateStatus(enabled: true)
+                    self?.statusBarController?.updateStatus(enabled: KeyboardMonitor.shared.isEnabled)
                 }
             }
         }

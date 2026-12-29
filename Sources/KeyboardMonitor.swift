@@ -36,7 +36,16 @@ class KeyboardMonitor {
     private static let kVerboseLog    = "verboseLogging"
     private static let kPerAppMemory  = "perAppLayoutMemory"
 
-    private static let defaultBlacklist: [String] = [
+    private static let kBlacklistVersion = "blacklistDefaultsVersion"
+
+    /// Added to the defaults later; merged once into lists saved before that.
+    private static let addedToBlacklist: [String] = [
+        "com.apple.Passwords",
+        "org.keepassxc.keepassxc",
+        "dev.warp.Warp-Stable",
+        "com.mitchellh.ghostty",
+    ]
+    private static let defaultBlacklist: [String] = addedToBlacklist + [
         "com.apple.Terminal",
         "com.googlecode.iterm2",
         "com.microsoft.VSCode",
@@ -53,6 +62,10 @@ class KeyboardMonitor {
         didSet {
             UserDefaults.standard.set(isEnabled, forKey: Self.kEnabled)
             statusBarController?.updateStatus(enabled: isEnabled)
+            if !isEnabled {
+                clearTypingState()
+                modifierTracking = nil
+            }
         }
     }
     var autoDetect: Bool {
@@ -86,6 +99,12 @@ class KeyboardMonitor {
         self.isEnabled             = d.bool(forKey: Self.kEnabled)
         self.autoDetect            = d.bool(forKey: Self.kAutoDetect)
         self.blacklist             = Set(d.stringArray(forKey: Self.kBlacklist) ?? Self.defaultBlacklist)
+        if d.integer(forKey: Self.kBlacklistVersion) < 2 {
+            blacklist.formUnion(Self.addedToBlacklist)
+            // didSet doesn't run inside init.
+            d.set(Array(blacklist), forKey: Self.kBlacklist)
+            d.set(2, forKey: Self.kBlacklistVersion)
+        }
         self.useClipboardInjection = d.bool(forKey: Self.kUseClipboard)
         self.verboseLogging        = d.bool(forKey: Self.kVerboseLog)
         self.perAppLayoutMemory    = d.bool(forKey: Self.kPerAppMemory)
@@ -128,6 +147,16 @@ class KeyboardMonitor {
         let terminator: String
     }
     private var lastWord: CommittedWord?
+
+    private let clipboard = ClipboardKeeper()
+
+    /// Forget everything typed so far.
+    private func clearTypingState() {
+        wordBuffer.removeAll()
+        wordKeycodes.removeAll()
+        lastSwitch = nil
+        lastWord = nil
+    }
 
     // Punto-style modifier-tap detection: down + up of same modifier with no
     // intervening keystroke and within timeout = a "smart convert" trigger.
@@ -191,9 +220,7 @@ class KeyboardMonitor {
         ) { [weak self] note in
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             if app?.bundleIdentifier == Bundle.main.bundleIdentifier { return }
-            self?.wordBuffer.removeAll()
-            self?.wordKeycodes.removeAll()
-            self?.lastSwitch = nil; self?.lastWord = nil
+            self?.clearTypingState()
 
             guard let self, self.perAppLayoutMemory, let bundleID = app?.bundleIdentifier else { return }
             let current = InputSourceManager.shared.currentSourceID()
@@ -237,9 +264,7 @@ class KeyboardMonitor {
                 return
             }
             if verbose { kbLog.notice("layout-notif: external (current=\(current, privacy: .public) vs last=\(last, privacy: .public)) — clear buffer") }
-            self?.wordBuffer.removeAll()
-            self?.wordKeycodes.removeAll()
-            self?.lastSwitch = nil; self?.lastWord = nil
+            self?.clearTypingState()
 
             // External switch (Cmd+Space etc.) — record for the front app.
             if let self, self.perAppLayoutMemory,
@@ -265,26 +290,30 @@ class KeyboardMonitor {
 
         // Skip any event we injected ourselves.
         if event.getIntegerValueField(.eventSourceUserData) == kInjectionMarker {
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
-        guard isEnabled else { return Unmanaged.passRetained(event) }
+        guard isEnabled else { return Unmanaged.passUnretained(event) }
 
         // A mouse click moves the caret: the buffered word no longer matches
         // what's under the cursor, and an Option+click isn't a lone tap.
         if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
-            wordBuffer.removeAll()
-            wordKeycodes.removeAll()
-            lastSwitch = nil; lastWord = nil
+            clearTypingState()
             modifierTracking?.contaminated = true
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
+        }
+
+        // Secure event input (password fields, some password managers): never
+        // buffer, never hold keys, never convert, not even on a Left Option tap.
+        if IsSecureEventInputEnabled() {
+            clearTypingState()
+            modifierTracking = nil
+            return Unmanaged.passUnretained(event)
         }
 
         // Blacklisted app — pass through, don't accumulate state.
         if isBlacklistedFrontApp() {
-            wordBuffer.removeAll()
-            wordKeycodes.removeAll()
-            lastSwitch = nil; lastWord = nil
-            return Unmanaged.passRetained(event)
+            clearTypingState()
+            return Unmanaged.passUnretained(event)
         }
 
         // Modifier-tap detection (Punto-style). Pass-through always; fire on clean release.
@@ -302,10 +331,10 @@ class KeyboardMonitor {
                 }
                 modifierTracking = nil
             }
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
 
-        guard type == .keyDown else { return Unmanaged.passRetained(event) }
+        guard type == .keyDown else { return Unmanaged.passUnretained(event) }
 
         // An injection is rewriting the document (backspaces + paste): a real
         // key arriving now would interleave with it and be eaten by a
@@ -317,26 +346,19 @@ class KeyboardMonitor {
             return nil
         }
 
-        // Secure event input (password fields, some password managers): never
-        // buffer, never inject.
-        if IsSecureEventInputEnabled() {
-            wordBuffer.removeAll()
-            wordKeycodes.removeAll()
-            lastSwitch = nil; lastWord = nil
-            return Unmanaged.passRetained(event)
-        }
-
         // Any user keystroke commits the prior switch (no longer undoable)
         // and contaminates any in-flight modifier-tap.
         lastSwitch = nil
         modifierTracking?.contaminated = true
 
         // Cmd+anything (paste/cut/undo/select-all/word-nav) invalidates buffer.
-        if event.flags.contains(.maskCommand) {
+        // So does Option/Control: Option+Delete removes a whole word, Ctrl+A
+        // moves the caret, Option+letter types a symbol we don't track.
+        if !event.flags.isDisjoint(with: [.maskCommand, .maskAlternate, .maskControl]) {
             lastWord = nil
             wordBuffer.removeAll()
             wordKeycodes.removeAll()
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
 
         let code = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
@@ -346,7 +368,7 @@ class KeyboardMonitor {
             lastWord = nil
             wordBuffer.removeAll()
             wordKeycodes.removeAll()
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
 
         // --- Backspace ---
@@ -354,55 +376,59 @@ class KeyboardMonitor {
             lastWord = nil
             if !wordBuffer.isEmpty { wordBuffer.removeLast() }
             if !wordKeycodes.isEmpty { wordKeycodes.removeLast() }
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
 
         // --- Read the typed character ---
         var length = 0
         var chars = [UniChar](repeating: 0, count: 8)
         event.keyboardGetUnicodeString(maxStringLength: 8, actualStringLength: &length, unicodeString: &chars)
-        guard length > 0 else { return Unmanaged.passRetained(event) }
+        guard length > 0 else { return Unmanaged.passUnretained(event) }
         let str = String(utf16CodeUnits: Array(chars.prefix(length)), count: length)
-        guard let char = str.first else { return Unmanaged.passRetained(event) }
+        guard let char = str.first else { return Unmanaged.passUnretained(event) }
 
-        // --- Word terminators: space, enter, punctuation ---
+        // --- Word endings: space, enter, punctuation ---
         let isSpecialTerminator = code == kVK_Return || code == kVK_Tab || code == kVK_Escape
-        // Tab / Enter end the word but should never trigger a conversion —
-        // they're often used for navigation or commit actions, not typing.
-        let suppressDetection = code == kVK_Return || code == kVK_Tab
-        if isTerminator(char) || isSpecialTerminator {
-            if !suppressDetection, autoDetect, !wordBuffer.isEmpty {
-                // Translate buffered keycodes under the *current* TIS layout —
-                // that's what target apps actually rendered into their document.
-                // Falls back to wordBuffer if translation fails.
-                let currentLocale = InputSourceManager.shared.currentLocale()
-                let translated = translate(keycodes: wordKeycodes, layout: nil) ?? String(wordBuffer)
-                let mapping = LanguageDetector.detectRequiredMapping(for: translated, terminator: char, currentLocale: currentLocale)
-                if verboseLogging {
-                    kbLog.notice("term: buf='\(String(self.wordBuffer), privacy: .private)' tr='\(translated, privacy: .private)' loc=\(currentLocale, privacy: .public) → \(mapping == nil ? "skip" : "convert", privacy: .public)")
-                }
-                if let mapping = mapping {
-                    let termCode: CGKeyCode? = isSpecialTerminator ? code : nil
-                    // Use translated word as the original — that's what's on screen.
-                    performSwitch(mapping: mapping, original: translated, terminatorChar: char, terminatorCode: termCode)
-                    wordBuffer.removeAll()
-                    wordKeycodes.removeAll()
-                    return nil
-                }
-            }
-            // Remember an unconverted word ended by a printable terminator so
-            // smart-convert can still reach it. Return/Tab move the caret to
-            // a new line/field — not reachable by backspacing.
-            if !isSpecialTerminator, !wordBuffer.isEmpty {
-                lastWord = CommittedWord(
-                    text: translate(keycodes: wordKeycodes, layout: nil) ?? String(wordBuffer),
-                    terminator: String(char))
+        if isSpecialTerminator || LanguageDetector.isTerminator(char) || LanguageDetector.softPunctuation.contains(char) {
+            let locale = InputSourceManager.shared.currentLocale()
+            let word = bufferedText()
+            let action: LanguageDetector.KeyAction
+            if code == kVK_Return || code == kVK_Tab {
+                // Tab / Enter end the word but should never trigger a conversion:
+                // they're often used for navigation or commit actions, not typing.
+                action = .endWord
+            } else if autoDetect {
+                action = LanguageDetector.action(word: word, char: char, currentLocale: locale)
             } else {
-                lastWord = nil
+                action = locale == "en" && LanguageDetector.softPunctuation.contains(char) ? .append : .endWord
             }
-            wordBuffer.removeAll()
-            wordKeycodes.removeAll()
-            return Unmanaged.passRetained(event)
+            if verboseLogging {
+                let verdict: String
+                switch action {
+                case .append: verdict = "part of word"
+                case .endWord: verdict = "skip"
+                case .convert: verdict = "convert"
+                }
+                kbLog.notice("term: buf='\(String(self.wordBuffer), privacy: .private)' tr='\(word, privacy: .private)' loc=\(locale, privacy: .public) → \(verdict, privacy: .public)")
+            }
+            switch action {
+            case .convert(let conversion):
+                performSwitch(conversion, terminatorChar: char, terminatorCode: isSpecialTerminator ? code : nil)
+                wordBuffer.removeAll()
+                wordKeycodes.removeAll()
+                return nil
+            case .endWord:
+                // Remember an unconverted word ended by a printable terminator so
+                // smart-convert can still reach it. Return/Tab move the caret to
+                // a new line/field, not reachable by backspacing.
+                lastWord = !isSpecialTerminator && !word.isEmpty
+                    ? CommittedWord(text: word, terminator: String(char)) : nil
+                wordBuffer.removeAll()
+                wordKeycodes.removeAll()
+                return Unmanaged.passUnretained(event)
+            case .append:
+                break   // may be a Russian letter (х ъ ж э б ю): falls through
+            }
         }
 
         // --- Regular character: add to buffer ---
@@ -422,7 +448,7 @@ class KeyboardMonitor {
         }
         wordBuffer.append(char)
         wordKeycodes.append((code: code, shift: event.flags.contains(.maskShift)))
-        return Unmanaged.passRetained(event)
+        return Unmanaged.passUnretained(event)
     }
 
     // MARK: - Switch logic
@@ -430,25 +456,33 @@ class KeyboardMonitor {
     /// Manually switch the current word buffer (called from menu).
     func switchCurrentWord() {
         guard !wordBuffer.isEmpty else { return }
-        let locale = InputSourceManager.shared.currentLocale()
-        let mapping = locale == "ru" ? LayoutMappings.russianToQwerty : LayoutMappings.qwertyToRussian
-        let translated = translate(keycodes: wordKeycodes, layout: nil) ?? String(wordBuffer)
-        performSwitch(mapping: mapping, original: translated, terminatorChar: nil, terminatorCode: nil)
+        let conversion = LanguageDetector.manualConversion(
+            of: bufferedText(), currentLocale: InputSourceManager.shared.currentLocale())
+        performSwitch(conversion, terminatorChar: nil, terminatorCode: nil)
         wordBuffer.removeAll()
         wordKeycodes.removeAll()
     }
 
-    private func performSwitch(mapping: LayoutMapping, original: String, terminatorChar: Character?, terminatorCode: CGKeyCode?, alreadyTyped trailing: String = "") {
-        let converted = mapping.convert(original)
+    /// The buffered word as the document shows it: keycodes translated under
+    /// the *current* layout, which is what target apps rendered. Falls back to
+    /// the characters seen at typing time.
+    private func bufferedText() -> String {
+        translate(keycodes: wordKeycodes, layout: nil) ?? String(wordBuffer)
+    }
+
+    private func performSwitch(_ conversion: LanguageDetector.Conversion, terminatorChar: Character?, terminatorCode: CGKeyCode?, alreadyTyped trailing: String = "") {
+        let mapping = conversion.mapping
+        let original = conversion.original
+        let converted = conversion.converted
         // `trailing` is a terminator already in the document: delete it along
         // with the word and retype it verbatim (not layout-mapped).
         let originalCount = original.count + trailing.count
         let useClipboard = useClipboardInjection
         let toLocale = mapping.toLocale
 
-        // Capture pasteboard snapshot synchronously on main thread before
-        // launching async injection — keeps the user's clipboard state safe.
-        let snapshot: [NSPasteboardItem]? = useClipboard ? snapshotPasteboard() : nil
+        // Save the user's clipboard on the main thread before launching the
+        // async injection.
+        if useClipboard { clipboard.begin() }
 
         // Save lastSwitch BEFORE injection — so a fast user Option-tap during
         // the post-injection settling window can still find it.
@@ -486,7 +520,7 @@ class KeyboardMonitor {
             // Insert converted text.
             if useClipboard {
                 DispatchQueue.main.sync {
-                    self.setTransientPasteboard(converted + trailing)
+                    self.clipboard.write(converted + trailing)
                 }
                 self.postKey(code: kVK_V, isDown: true,  flags: .maskCommand)
                 self.postKey(code: kVK_V, isDown: false, flags: .maskCommand)
@@ -520,10 +554,8 @@ class KeyboardMonitor {
             }
 
             // Restore pasteboard well after the paste has settled.
-            if let snapshot {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    self.restorePasteboard(snapshot)
-                }
+            if useClipboard {
+                DispatchQueue.main.sync { self.clipboard.restore(after: 0.3) }
             }
         }
     }
@@ -556,46 +588,6 @@ class KeyboardMonitor {
         }
     }
 
-    private func snapshotPasteboard() -> [NSPasteboardItem] {
-        let pb = NSPasteboard.general
-        return (pb.pasteboardItems ?? []).map { item in
-            let copy = NSPasteboardItem()
-            for type in item.types {
-                if let data = item.data(forType: type) {
-                    copy.setData(data, forType: type)
-                }
-            }
-            return copy
-        }
-    }
-
-    /// changeCount right after our last pasteboard write (main thread only).
-    /// Restore is skipped if it moved: the user copied something in between.
-    private var ownPasteboardCount = -1
-
-    /// Put text on the pasteboard flagged concealed + transient so clipboard
-    /// managers (nspasteboard.org convention) don't record what the user typed.
-    /// Main thread only.
-    private func setTransientPasteboard(_ text: String) {
-        let pb = NSPasteboard.general
-        let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
-        let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
-        pb.declareTypes([.string, concealed, transient], owner: nil)
-        pb.setString(text, forType: .string)
-        pb.setData(Data(), forType: concealed)
-        pb.setData(Data(), forType: transient)
-        ownPasteboardCount = pb.changeCount
-    }
-
-    private func restorePasteboard(_ snapshot: [NSPasteboardItem]) {
-        let pb = NSPasteboard.general
-        guard pb.changeCount == ownPasteboardCount else { return }
-        pb.clearContents()
-        if !snapshot.isEmpty {
-            pb.writeObjects(snapshot)
-        }
-    }
-
     private func performUndo() {
         guard let rec = lastSwitch else { return }
         lastSwitch = nil; lastWord = nil
@@ -605,7 +597,7 @@ class KeyboardMonitor {
         let useClipboard = useClipboardInjection
         let toLocale = rec.fromLocale
 
-        let snapshot: [NSPasteboardItem]? = useClipboard ? snapshotPasteboard() : nil
+        if useClipboard { clipboard.begin() }
 
         switchesInFlight += 1
         injectionQueue.async { [weak self] in
@@ -622,7 +614,7 @@ class KeyboardMonitor {
 
             if useClipboard {
                 DispatchQueue.main.sync {
-                    self.setTransientPasteboard(restored)
+                    self.clipboard.write(restored)
                 }
                 self.postKey(code: kVK_V, isDown: true,  flags: .maskCommand)
                 self.postKey(code: kVK_V, isDown: false, flags: .maskCommand)
@@ -640,10 +632,8 @@ class KeyboardMonitor {
                 InputSourceManager.shared.switchTo(locale: toLocale)
             }
 
-            if let snapshot {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    self.restorePasteboard(snapshot)
-                }
+            if useClipboard {
+                DispatchQueue.main.sync { self.clipboard.restore(after: 0.3) }
             }
         }
 
@@ -695,10 +685,13 @@ class KeyboardMonitor {
     // 3. Otherwise → manual switch on the current word buffer.
     private func smartConvert() {
         guard switchesInFlight == 0 else { return }
+        // A password field may have taken focus without secure input being on.
+        guard !IsSecureEventInputEnabled() else { return clearTypingState() }
         let probe = SelectionService.probe()
         if verboseLogging {
             kbLog.notice("smart-convert: probe=\(String(describing: probe), privacy: .private) front=\(self.frontAppBundleID() ?? "?", privacy: .public) buf=\(self.wordBuffer.count) lastSwitch=\(self.lastSwitch != nil) lastWord=\(self.lastWord != nil)")
         }
+        if case .secure = probe { return clearTypingState() }
         if case .text(let sel) = probe {
             relayoutSelection(sel)
             return
@@ -716,9 +709,9 @@ class KeyboardMonitor {
         } else if wordBuffer.isEmpty, let w = lastWord {
             // Right after a space/punctuation: re-convert the word before it.
             lastWord = nil
-            let hasCyrillic = w.text.unicodeScalars.contains { $0.value >= 0x0400 && $0.value <= 0x04FF }
-            let mapping = hasCyrillic ? LayoutMappings.russianToQwerty : LayoutMappings.qwertyToRussian
-            performSwitch(mapping: mapping, original: w.text, terminatorChar: nil, terminatorCode: nil,
+            let conversion = LanguageDetector.manualConversion(
+                of: w.text, currentLocale: InputSourceManager.shared.currentLocale())
+            performSwitch(conversion, terminatorChar: nil, terminatorCode: nil,
                           alreadyTyped: w.terminator)
         } else {
             switchCurrentWord()
@@ -735,11 +728,9 @@ class KeyboardMonitor {
     /// Selection read via Cmd+C, replaced via Cmd+V. Runs on the injection
     /// queue (the tap callback must not block on the target app).
     private func convertSelectionViaClipboard(knownText: String? = nil) {
-        let snapshot = snapshotPasteboard()
         let pb = NSPasteboard.general
-        pb.clearContents()
-        let baseline = pb.changeCount
-        ownPasteboardCount = baseline
+        clipboard.begin()
+        let baseline = clipboard.clear()
         switchesInFlight += 1
         injectionQueue.async { [weak self] in
             guard let self = self else { return }
@@ -764,14 +755,20 @@ class KeyboardMonitor {
             if self.verboseLogging {
                 kbLog.notice("clip-copy: \(copied == nil ? "TIMEOUT (nothing copied)" : "got \(copied!.count) chars", privacy: .public) changeCount \(baseline)→\(pb.changeCount)")
             }
-            guard let text = copied, !text.isEmpty else {
-                DispatchQueue.main.async { self.restorePasteboard(snapshot) }   // nothing was selected
+            guard let text = copied, !text.isEmpty,
+                  knownText != nil || !ClipboardKeeper.looksLikeWholeLine(text) else {
+                // Nothing was selected (or the editor answered with the whole
+                // current line, which is the same thing): put the clipboard back.
+                DispatchQueue.main.sync {
+                    if copied != nil { self.clipboard.adoptCurrent() }
+                    self.clipboard.restoreNow()
+                }
                 return
             }
             let mapping = self.selectionMapping(for: text)
             let converted = mapping.convert(text)
             DispatchQueue.main.sync {
-                self.setTransientPasteboard(converted)
+                self.clipboard.write(converted)
             }
             self.postKey(code: kVK_V, isDown: true,  flags: .maskCommand)
             self.postKey(code: kVK_V, isDown: false, flags: .maskCommand)
@@ -782,9 +779,7 @@ class KeyboardMonitor {
             }
             // Electron reads the pasteboard late; restoring too early pastes the
             // user's OLD clipboard instead of the converted text.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                self.restorePasteboard(snapshot)
-            }
+            DispatchQueue.main.sync { self.clipboard.restore(after: 1.2) }
         }
     }
 
@@ -870,9 +865,5 @@ class KeyboardMonitor {
     private func isNavigationKey(_ code: CGKeyCode) -> Bool {
         [kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow,
          kVK_Home, kVK_End, kVK_ForwardDel].contains(code)
-    }
-
-    private func isTerminator(_ char: Character) -> Bool {
-        " \t\r\n.,!?;:()[]{}\"".contains(char)
     }
 }

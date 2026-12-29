@@ -35,7 +35,76 @@ struct LanguageDetector {
     /// converted in either direction.
     private static let bilingualTokens: Set<String> = ["bg", "ип"]
 
-    static func detectRequiredMapping(for word: String, terminator: Character?, currentLocale: String) -> LayoutMapping? {
+    /// Units and abbreviations that are fine as typed on the Russian layout.
+    /// Not in the wordlist, so an English token is never converted INTO one
+    /// (`r,` must not become `кб`).
+    private static let russianAbbreviations: Set<String> = [
+        "кг", "км", "см", "мм", "мг", "мл", "кв", "кб", "мб", "гб", "тб", "дб",
+        "гц", "рф", "тв", "тс", "шт", "др", "пр", "ул", "св", "гр", "ст", "сч",
+        "мс", "вт", "нм", "лс", "ск", "дж",
+    ]
+
+    /// Keys that print punctuation on the English layout but a letter
+    /// (х ъ ж э б ю) on the Russian one. While typing on the English layout
+    /// they may belong to the word, so they don't end it by themselves.
+    static let softPunctuation: Set<Character> = ["[", "]", "{", "}", ";", ":", ",", ".", "<", ">", "\""]
+    /// Same, plus the apostrophe, for peeling punctuation off a finished token.
+    private static let peelable: Set<Character> = softPunctuation.union(["'"])
+    /// More leading/trailing marks than this are never part of a word.
+    private static let maxPeel = 4
+
+    struct Conversion: Equatable {
+        let mapping: LayoutMapping
+        let original: String
+        /// `original` with its word part converted. Punctuation that isn't part
+        /// of the word (`ghbdtn,` → `привет,`) is kept as typed.
+        let converted: String
+
+        static func == (a: Conversion, b: Conversion) -> Bool {
+            a.mapping.id == b.mapping.id && a.original == b.original && a.converted == b.converted
+        }
+    }
+
+    // MARK: - Keystroke decisions
+
+    enum KeyAction: Equatable {
+        case append                // part of the word so far
+        case convert(Conversion)   // the word before this key is wrong: fix it
+        case endWord               // the word is over and stays as typed
+    }
+
+    /// What typing `char` after `word` means. Pure, so tests can replay typing.
+    static func action(word: String, char: Character, currentLocale: String) -> KeyAction {
+        if currentLocale == "en", softPunctuation.contains(char) {
+            if let c = detectEarly(word: word, next: char) { return .convert(c) }
+            return .append
+        }
+        guard isTerminator(char) else { return .append }
+        if let c = detect(word: word, currentLocale: currentLocale) { return .convert(c) }
+        return .endWord
+    }
+
+    static func isTerminator(_ char: Character) -> Bool {
+        " \t\r\n.,!?;:()[]{}\"\u{1B}".contains(char)
+    }
+
+    /// `ghbdtn` + `,`: "привет" is a word and no Russian word starts with
+    /// "приветб", so the comma really is a comma. No need to wait for the space.
+    private static func detectEarly(word: String, next: Character) -> Conversion? {
+        guard word.count >= 2 else { return nil }
+        let map = LayoutMappings.qwertyToRussian
+        let lower = word.lowercased()
+        if isBlockedEnglish(word) { return nil }
+        let swapped = map.convert(lower).lowercased()
+        guard swapped.allSatisfy(isCyrillic),
+              LanguagePlausibility.shared.contains(swapped, locale: "ru") else { return nil }
+        let longer = swapped + map.convert(String(next)).lowercased()
+        if LanguagePlausibility.shared.hasRussianWord(withPrefix: longer) { return nil }
+        return Conversion(mapping: map, original: word, converted: map.convert(word))
+    }
+
+    /// Decide whether a finished token was typed on the wrong layout.
+    static func detect(word: String, currentLocale: String) -> Conversion? {
         guard word.count >= 2 else { return nil }
         let lower = word.lowercased()
         if bilingualTokens.contains(lower) { return nil }
@@ -44,54 +113,132 @@ struct LanguageDetector {
         // currentLocale is only used to disambiguate ASCII tokens (could be EN
         // text vs RU-on-QWERTY) and to gate Spanish.
         if lower.allSatisfy({ $0.isASCII }) {
-            if let m = detectRussianOnQwerty(lower) { return m }
-            if currentLocale != "es",
-               looksLikeSpanishOnQwerty(word, terminator: terminator) {
-                return LayoutMappings.qwertyToSpanish
-            }
+            if let c = detectRussianOnQwerty(word, currentLocale: currentLocale) { return c }
             if currentLocale == "es", looksLikeEnglishOnSpanish(word) {
-                return LayoutMappings.spanishToQwerty
+                return whole(word, LayoutMappings.spanishToQwerty)
             }
         } else if lower.allSatisfy(isCyrillic) {
-            if let m = detectEnglishOnRussian(lower) { return m }
+            return detectEnglishOnRussian(word)
         }
         return nil
     }
 
+    /// User explicitly asked to convert `word` (Left Option tap): always
+    /// converts, only decides which outer punctuation belongs to the word.
+    static func manualConversion(of word: String, currentLocale: String) -> Conversion {
+        if word.contains(where: isCyrillic) { return whole(word, LayoutMappings.russianToQwerty) }
+        if !word.contains(where: { $0.isLetter }), currentLocale == "ru" {
+            return whole(word, LayoutMappings.russianToQwerty)
+        }
+        let cands = candidates(word)
+        if let hit = cands.first(where: { LanguagePlausibility.shared.contains($0.swapped, locale: "ru") }) {
+            return hit.conversion
+        }
+        let best = cands.filter { $0.swapped.count >= 2 }.max {
+            LanguagePlausibility.shared.score($0.swapped, locale: "ru") <
+                LanguagePlausibility.shared.score($1.swapped, locale: "ru")
+        }
+        return best?.conversion ?? whole(word, LayoutMappings.qwertyToRussian)
+    }
+
+    private static func whole(_ word: String, _ mapping: LayoutMapping) -> Conversion {
+        Conversion(mapping: mapping, original: word, converted: mapping.convert(word))
+    }
+
     // MARK: - RU/EN trigram-based detection
 
-    private static func detectRussianOnQwerty(_ lower: String) -> LayoutMapping? {
-        guard lower.allSatisfy({ $0.isASCII }) else { return nil }
-        if isLegitimateEnglish(lower) { return nil }
-        let swapped = LayoutMappings.qwertyToRussian.convert(lower)
-        guard swapped.allSatisfy(isCyrillic) else { return nil }
-        return shouldConvert(original: lower, swapped: swapped, from: "en", to: "ru")
-            ? LayoutMappings.qwertyToRussian : nil
+    private struct Candidate {
+        let conversion: Conversion
+        let swapped: String   // lowercased Russian reading of the word part
     }
 
-    private static func detectEnglishOnRussian(_ lower: String) -> LayoutMapping? {
-        guard lower.allSatisfy(isCyrillic) else { return nil }
-        if LanguagePlausibility.shared.contains(lower, locale: "ru") { return nil }
-        let swapped = LayoutMappings.russianToQwerty.convert(lower)
-        guard swapped.allSatisfy({ $0.isASCII }) else { return nil }
-        return shouldConvert(original: lower, swapped: swapped, from: "ru", to: "en")
-            ? LayoutMappings.russianToQwerty : nil
-    }
-
-    /// Decision shared by both directions: very short tokens need a wordlist
-    /// hit on the swapped side, 4-letter tokens a wider trigram margin.
-    private static func shouldConvert(original: String, swapped: String, from: String, to: String) -> Bool {
-        // Swapped form is verifiably English (incl. contractions like "he's",
-        // which the plain wordlist lacks) → convert.
-        if to == "en", isLegitimateEnglish(swapped) { return true }
-        let n = swapped.filter { $0 != "'" }.count
-        if n <= wordlistOnlyMaxLength {
-            return LanguagePlausibility.shared.contains(swapped, locale: to)
+    /// Russian readings of a QWERTY token, longest word part first: every way
+    /// of treating outer punctuation as letters or as real punctuation.
+    private static func candidates(_ word: String) -> [Candidate] {
+        let chars = Array(word)
+        let map = LayoutMappings.qwertyToRussian
+        let lead = min(chars.prefix { peelable.contains($0) }.count, maxPeel)
+        let trail = min(chars.reversed().prefix { peelable.contains($0) }.count, maxPeel)
+        var out: [Candidate] = []
+        for l in 0...lead {
+            for t in 0...trail where l + t < chars.count {
+                let core = String(chars[l..<(chars.count - t)])
+                let conv = map.convert(core)
+                let low = conv.lowercased()
+                guard low.allSatisfy(isCyrillic) else { continue }
+                out.append(Candidate(
+                    conversion: Conversion(mapping: map, original: word,
+                                           converted: String(chars[0..<l]) + conv + String(chars[(chars.count - t)...])),
+                    swapped: low))
+            }
         }
-        let orig = LanguagePlausibility.shared.score(original, locale: from)
-        let swap = LanguagePlausibility.shared.score(swapped,  locale: to)
-        let threshold = n == 4 ? shortTrigramDeltaThreshold : trigramDeltaThreshold
-        return swap > orig + threshold
+        return out.sorted { $0.swapped.count > $1.swapped.count }
+    }
+
+    private static func peel(_ word: String) -> String {
+        let front = word.drop { peelable.contains($0) }
+        return String(front.reversed().drop { peelable.contains($0) }.reversed())
+    }
+
+    /// English as typed, ignoring punctuation around it (`"hello",`).
+    private static func isBlockedEnglish(_ word: String) -> Bool {
+        let lower = word.lowercased()
+        let core = peel(lower)
+        if core.isEmpty { return true }
+        if bilingualTokens.contains(core) || isLegitimateEnglish(lower) || isLegitimateEnglish(core) { return true }
+        // An initial or list letter: "T." is not "ею".
+        if core.count == 1, lower == core + "." { return true }
+        // Two capitals are an abbreviation (NJ, CD), not a shouted "то".
+        let letters = peel(word)
+        if letters.count == 2, letters.allSatisfy({ $0.isUppercase }) { return true }
+        return false
+    }
+
+    private static func detectRussianOnQwerty(_ word: String, currentLocale: String) -> Conversion? {
+        // "Vs" opening a sentence is "Мы"; lowercase "vs" stays English.
+        if peel(word) == "Vs", let c = candidates(word).first(where: { $0.swapped == "мы" }) { return c.conversion }
+        if isBlockedEnglish(word) { return nil }
+        let cands = candidates(word)
+        if let hit = cands.first(where: { $0.swapped.count >= 2 && LanguagePlausibility.shared.contains($0.swapped, locale: "ru") }) {
+            return hit.conversion
+        }
+        if currentLocale != "es", let es = detectSpanishOnQwerty(word) { return es }
+
+        // No dictionary hit: fall back to trigram plausibility.
+        let core = peel(word.lowercased())
+        let segments = core.split { softPunctuation.contains($0) }.map(String.init)
+        if segments.count > 1 {
+            // Punctuation inside the token: "github.com", "a;b", "e.g".
+            if segments.contains(where: { $0.count >= 2 && isLegitimateEnglish($0) }) { return nil }
+            if core.count < 6 { return nil }
+        }
+        let orig = segments.map { LanguagePlausibility.shared.score($0, locale: "en") }.max() ?? 0
+        var best: (score: Double, conversion: Conversion)?
+        for c in cands where c.swapped.count > wordlistOnlyMaxLength {
+            let s = LanguagePlausibility.shared.score(c.swapped, locale: "ru")
+            let threshold = c.swapped.count == 4 ? shortTrigramDeltaThreshold : trigramDeltaThreshold
+            if s > orig + threshold, s > (best?.score ?? -.infinity) { best = (s, c.conversion) }
+        }
+        return best?.conversion
+    }
+
+    private static func detectEnglishOnRussian(_ word: String) -> Conversion? {
+        let lower = word.lowercased()
+        if russianAbbreviations.contains(lower) { return nil }
+        if LanguagePlausibility.shared.contains(lower, locale: "ru") { return nil }
+        let map = LayoutMappings.russianToQwerty
+        let swapped = map.convert(lower)
+        guard swapped.allSatisfy({ $0.isASCII }) else { return nil }
+        // Verifiably English (incl. contractions like "he's", which the plain
+        // wordlist lacks), possibly with punctuation: "руддщб" is "hello,".
+        if isLegitimateEnglish(swapped) { return whole(word, map) }
+        let core = peel(swapped)
+        if core.count >= 2, core.count < swapped.count, isLegitimateEnglish(core) { return whole(word, map) }
+        if core.count <= wordlistOnlyMaxLength || core.contains(where: { softPunctuation.contains($0) }) { return nil }
+        let orig = LanguagePlausibility.shared.score(lower, locale: "ru")
+        let swap = LanguagePlausibility.shared.score(core, locale: "en")
+        let threshold = core.count == 4 ? shortTrigramDeltaThreshold : trigramDeltaThreshold
+        return swap > orig + threshold ? whole(word, map) : nil
     }
 
     /// True for tokens that are already valid English: wordlist hits,
@@ -145,20 +292,19 @@ struct LanguageDetector {
         "ciñe","riñe","tiña","tañe",
     ]
 
-    private static func looksLikeSpanishOnQwerty(_ word: String, terminator: Character?) -> Bool {
-        guard word.allSatisfy({ $0.isASCII }) else { return false }
-        // Try the mapping: `;`→ñ, `:`→Ñ, `\\`→ç, `=`→¡, `+`→¿, etc.
-        let swapped = LayoutMappings.qwertyToSpanish.convert(word).lowercased()
-        guard containsSpanishChar(swapped) else { return false }
-        if spanishÑWords.contains(swapped) { return true }
-        // Also accept terminator-as-tell: trailing `;` or `:` after a 3+ char
-        // word, where appending ñ/Ñ produces a known word.
-        if let t = terminator, spanishTells.contains(t), word.count >= 3 {
-            let mappedTerm: Character = (t == ";") ? "ñ" : "Ñ"
-            let candidate = (word + String(mappedTerm)).lowercased()
-            if spanishÑWords.contains(candidate) { return true }
+    private static func detectSpanishOnQwerty(_ word: String) -> Conversion? {
+        // Try the mapping: `;`→ñ, `:`→Ñ. Trailing marks may be real punctuation.
+        let map = LayoutMappings.qwertyToSpanish
+        let chars = Array(word)
+        let trail = min(chars.reversed().prefix { softPunctuation.contains($0) }.count, maxPeel)
+        for t in 0...trail where t < chars.count {
+            let core = map.convert(String(chars[0..<(chars.count - t)]))
+            if spanishÑWords.contains(core.lowercased()) {
+                return Conversion(mapping: map, original: word,
+                                  converted: core + String(chars[(chars.count - t)...]))
+            }
         }
-        return false
+        return nil
     }
 
     private static func looksLikeEnglishOnSpanish(_ word: String) -> Bool {
@@ -174,8 +320,6 @@ struct LanguageDetector {
         let s = LanguagePlausibility.shared.score(swapped, locale: "en")
         return s > -10.0
     }
-
-    private static let spanishTells: Set<Character> = [";", ":"]
 
     // MARK: - Helpers
 

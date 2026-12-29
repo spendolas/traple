@@ -9,6 +9,7 @@ enum SelectionService {
     enum Probe {
         case text(String)   // AX reports a non-empty selection
         case none           // AX works and reports no selection
+        case secure         // a password field has focus
         case unknown        // AX can't tell (Electron, web views, terminals…)
     }
 
@@ -20,6 +21,10 @@ enum SelectionService {
         ) == .success, let raw = focusedRef else { return .unknown }
         guard CFGetTypeID(raw) == AXUIElementGetTypeID() else { return .unknown }
         let element = raw as! AXUIElement
+
+        var subroleRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subroleRef) == .success,
+           subroleRef as? String == kAXSecureTextFieldSubrole { return .secure }
 
         var rangeRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(
